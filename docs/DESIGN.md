@@ -198,13 +198,18 @@ The IR is the contract between every stage. It is defined in [`src/ir/schema.jso
 
 ### 7.3 Validation layers
 
-1. **JSON Schema** checks structure, enums and patterns (e.g. CIDR format, port ranges).
-2. **Semantic validator** (`src/ir/validate.py`, built in Week 2) checks:
-   - ids are unique, and every `parent`, `link.from/to` and `related_ids` entry refers to an existing id;
-   - there are no parent cycles;
-   - subnet CIDRs fall inside the VPC CIDR and don't overlap;
-   - an `inferred` origin has a `rationale`;
-   - every blocking question is answered at stage ≥ `reviewed`.
+1. **JSON Schema** checks structure, enums, patterns and formats, e.g. CIDR syntax, port ranges, RFC 3339 timestamps, and that an `inferred` origin has a `rationale`.
+2. **Semantic validator** (`src/ir/validate.py`) runs only on schema-valid IRs. `validate_ir()` returns every issue; `check_ir()` raises on errors and returns warnings. Each issue has a severity, a stable `code` and a JSON Pointer `path`, so it can be shown to the reviewer or fed back to the extractor for a retry.
+
+| Area | Errors (block the next stage) | Warnings (shown to the reviewer) |
+|---|---|---|
+| Identity & references | `duplicate_id` (one namespace for all ids); `unknown_reference` and `wrong_reference_type` for parents, groups, link ends, question targets and property references (SG `attached_to` / ingress sources / `derived_from_link`, IAM `attached_to` / access targets, KMS `encrypts`, log `source`, alarm `target`); `self_link` | `unknown_reference` from an *answered* question after review, e.g. to an item the engineer removed |
+| Containment | `parent_cycle`; `invalid_parent` (subnet→VPC, IGW→VPC, NAT→subnet, SG→VPC, compute/ALB/RDS→VPC, subnet or group, VPC→group); `missing_parent` after review | `missing_parent` at extraction; `regional_resource_in_network` (e.g. S3 drawn inside a VPC) |
+| Network | `cidr_not_network` (host bits set, with the fix suggested); `cidr_size` (outside /16–/28); `subnet_outside_vpc`; `subnet_overlap`; `az_region_mismatch` | `nat_not_public`; `rds_in_public_subnet` |
+| Settings | `asg_capacity` (min ≤ desired ≤ max) | |
+| Stage | `origin_not_allowed_at_stage` (`inferred` only at `enriched`, `engineer` not at `extracted`); `unknown_without_question` (an unrecognized item needs a blocking question); `unresolved_unknown` and `unanswered_blocking_question` after review | |
+
+Security-policy concerns, such as `0.0.0.0/0` ingress or unencrypted storage, are not checked here. They belong to the Standards agent and OPA (§8, §11). The validator only checks that the IR is internally consistent.
 
 ---
 
