@@ -11,6 +11,8 @@ dependencies = [
 
 [dependency-groups]
 dev = [
+    "boto3>=1.44.14",
+    "moto[dynamodb,s3]>=5.2.6",
     "pytest>=8.3",
     "ruff>=0.8",
 ]
