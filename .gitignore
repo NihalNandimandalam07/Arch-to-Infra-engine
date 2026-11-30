@@ -23,3 +23,6 @@ infra/bootstrap/backend.tf
 # Local
 .env
 .DS_Store
+
+# Lambda build output (scripts/build_lambda.sh)
+build/
