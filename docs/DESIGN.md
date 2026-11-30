@@ -72,7 +72,7 @@ The table below maps each box in the reference diagram to what we build.
 | Approved Module Registry | `registry/index.json` in S3, built from `modules/*/module.json` | `modules/`, `scripts/publish_modules.py` |
 | Step Functions | Standard workflow | `infra/workflow.tf`, `infra/workflow.asl.json` |
 | Validate Terraform | CodeBuild project (plan, OPA/conftest, tflint, checkov) | `src/validation/buildspec.yml` |
-| DynamoDB | `jobs` table | `infra/storage.tf` |
+| DynamoDB | `jobs` table | `infra/jobs.tf` |
 | SNS | `review-and-approval` topic, with email subscriptions | `infra/notifications.tf` |
 | S3 (Object Lock) | Evidence bucket (governance mode in the PoC), written only by the evidence recorder (§13.1) | `infra/storage.tf`, `src/evidence/` |
 | OPA Policy Library | Rego plus human-readable metadata, shared by the Standards agent and CodeBuild | `policies/` |
@@ -125,15 +125,24 @@ An agent run (4 agents plus tool calls) can take longer than Lambda's 15-minute 
 
 | Method & path | Auth | Purpose |
 |---|---|---|
-| `POST /jobs` | IAM (SigV4) | Body: `{filename, deployment: {...}}`. Creates the job and returns `{job_id, upload_url}`, a presigned S3 PUT valid for 15 min. |
-| *(S3 upload)* | presigned | When the diagram lands, an S3 → EventBridge rule starts the state machine. |
-| `GET /jobs/{id}` | IAM | Status, timestamps, attempt count and artifact links. |
+| `POST /jobs` | IAM (SigV4) | Body: `{filename, deployment: {...}}`. `deployment` is validated against the IR schema's `deployment` definition, and `filename` must end in `.png`, `.jpg`/`.jpeg` or `.pdf`. Creates the job (`CREATED`, requester = caller's IAM ARN) and returns `201 {job_id, status, upload: {url, fields, key, max_bytes, expires_in}}`: a **presigned S3 POST**, valid for 15 min. |
+| *(S3 upload)* | presigned | The client sends a multipart form POST to `upload.url` with every `upload.fields` entry plus `file`. The diagram lands at `jobs/<job_id>/input/diagram.<ext>`. An S3 → EventBridge rule then starts the state machine (added with the Ingest step). |
+| `GET /jobs/{id}` | IAM | Status, timestamps, deployment, attempt count and artifact links. `404` if the job doesn't exist. |
 | `GET /jobs/{id}/ir` | IAM | Extracted IR, open questions and a presigned link to the diagram. |
 | `POST /jobs/{id}/review` | IAM | Body: `{decision: accept\|reject, ir, answers, reviewer}`. Validates the IR against the schema and checks blocking questions are answered. Stores `ir/reviewed.json` and resumes the workflow. |
 | `GET /approvals/{token}` | one-time token | Shows the approval confirmation page with the summary and an Approve/Reject form. |
 | `POST /approvals/{token}` | one-time token | Records the decision and resumes the workflow. |
 
-The diagram goes straight to S3 via a presigned URL because API Gateway payloads are limited to 10 MB and base64 adds overhead.
+The diagram goes straight to S3 rather than through the API, because API Gateway payloads are limited to 10 MB and base64 adds overhead.
+
+**Why a presigned POST, not a presigned PUT.** A presigned PUT URL only fixes the key, so anyone holding the link could upload a file of any size (up to 5 GB). A presigned POST carries a signed policy that S3 enforces itself:
+- `key` must be exactly `jobs/<job_id>/input/diagram.<ext>`;
+- `content-length-range` is 1 byte to 10 MB;
+- the policy expires after 15 minutes.
+
+Uploads send no encryption headers, so the bucket's default SSE-KMS (the engine key) applies. The upload is signed by the API Lambda's role, which may only write `jobs/*/input/diagram.*`. The extension in the key is only a hint: Ingest still checks the magic bytes (§4).
+
+**Errors** are JSON `{error, message, details?}`: `400 invalid_json`, `400 invalid_request` (with one `{path, message}` per problem), `413 body_too_large` (over 64 KB), `404 not_found`, `500 internal_error` (details only in the logs). Throttling: 10 req/s, burst 20.
 
 A small CLI (`scripts/a2i.py`) wraps these calls, e.g. `a2i submit diagram.png --env dev`, `a2i review <job_id>`, `a2i status <job_id>`.
 
@@ -309,7 +318,7 @@ Repair rules:
 | Tampering with evidence | Evidence bucket with versioning and Object Lock (governance, 90 days in the PoC). A single writer role, conditional (no-overwrite) writes, SHA-256-verified copies, per-checkpoint manifests, and a decision record bound to the hash of the approved code (§13.1). |
 | Data at rest / in transit | SSE-KMS (one engine CMK) on S3, DynamoDB, SNS and logs. TLS only (`aws:SecureTransport` deny). |
 | Email link abuse | Single-use, hashed, expiring tokens. Decisions only on POST. Approver identity recorded. |
-| Malicious uploads | Magic-byte checks, size limits, PDF rendered to an image in an isolated Lambda, and only rendered PNGs sent to the model. |
+| Malicious uploads | Presigned POST policy fixes the key and enforces ≤ 10 MB at S3. Then magic-byte checks, PDF rendered to an image in an isolated Lambda, and only rendered PNGs sent to the model. |
 
 ---
 
@@ -393,7 +402,7 @@ modules/               Approved modules (each with module.json)
 policies/              OPA/Rego + metadata + checkov config
 config/                naming.yaml (naming and tagging convention)
 samples/               Engineer-provided diagrams (+ expected IR)
-scripts/               a2i CLI, publish_modules.py
+scripts/               a2i CLI, publish_modules.py, build_lambda.sh (Linux arm64 packages)
 tests/                 Unit + golden tests (diagram → expected IR → expected plan)
 docs/                  This design, runbook, playbook
 ```
