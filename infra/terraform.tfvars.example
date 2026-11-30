@@ -7,4 +7,6 @@ allowed_account_ids = ["123456789012"]
 # artifacts_expiration_days = 90
 # evidence_lock_mode        = "GOVERNANCE"   # COMPLIANCE for production: cannot be bypassed, even by root
 # evidence_retention_days   = 90
+# log_retention_days        = 30
+# manage_apigw_logging_role = true             # false if the account already has an API Gateway logging role
 # tags                      = { Owner = "platform-team" }

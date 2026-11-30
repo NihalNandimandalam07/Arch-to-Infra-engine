@@ -1,5 +1,7 @@
 # Engine KMS key: encrypts the engine's buckets, and later its DynamoDB table, SNS topic and logs.
-# Service-specific grants (e.g. CloudWatch Logs) are added to the key policy as those services arrive.
+# Service-specific grants are added to the key policy as those services arrive.
+# S3 and DynamoDB need no statement here: they use the key on behalf of IAM principals whose
+# own policies allow it (EnableIAMPolicies), restricted with kms:ViaService.
 
 data "aws_iam_policy_document" "engine_key" {
   statement {
@@ -11,6 +13,32 @@ data "aws_iam_policy_document" "engine_key" {
     principals {
       type        = "AWS"
       identifiers = ["arn:${data.aws_partition.current.partition}:iam::${local.account_id}:root"]
+    }
+  }
+
+  # CloudWatch Logs encrypts log groups itself, so it needs direct use of the key,
+  # limited to log groups in this account and region.
+  statement {
+    sid    = "AllowCloudWatchLogs"
+    effect = "Allow"
+    actions = [
+      "kms:Encrypt*",
+      "kms:Decrypt*",
+      "kms:ReEncrypt*",
+      "kms:GenerateDataKey*",
+      "kms:Describe*",
+    ]
+    resources = ["*"]
+
+    principals {
+      type        = "Service"
+      identifiers = ["logs.${var.region}.amazonaws.com"]
+    }
+
+    condition {
+      test     = "ArnLike"
+      variable = "kms:EncryptionContext:aws:logs:arn"
+      values   = ["arn:${data.aws_partition.current.partition}:logs:${var.region}:${local.account_id}:log-group:*"]
     }
   }
 }

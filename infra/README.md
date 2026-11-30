@@ -6,11 +6,13 @@ The main Terraform stack for the engine's own AWS resources. State lives in the 
 
 | File | Resources |
 |---|---|
-| `kms.tf` | Engine KMS key `alias/<prefix>-engine` (yearly rotation) |
+| `kms.tf` | Engine KMS key `alias/<prefix>-engine` (yearly rotation), usable by CloudWatch Logs for this account's log groups |
 | `storage.tf` | Artifacts bucket (per-job working files, expire after 90 days) and evidence bucket (Object Lock, default 90-day GOVERNANCE retention) |
+| `jobs.tf` | DynamoDB `<prefix>-jobs` table (on-demand, engine KMS key, point-in-time recovery, deletion protection) |
+| `api.tf` | Intake API: REST API `<prefix>-api` (stage `v1`, IAM auth, access logs, throttling), Lambda `<prefix>-api-fn` and its role, and the account-wide API Gateway logging role |
 | `modules/secure_bucket/` | Internal module: versioned, SSE-KMS, public access blocked, ACLs off, TLS only, wrong-key uploads denied, optional Object Lock |
 
-Later phases add `api.tf`, `workflow.tf`, `agentcore.tf` and others here.
+Later phases add `workflow.tf`, `agentcore.tf` and others here.
 
 ## Usage
 
@@ -20,6 +22,7 @@ cp terraform.tfvars.example terraform.tfvars          # set allowed_account_ids
 terraform -chdir=bootstrap output -raw backend_config > backend.hcl
 echo 'key = "engine/terraform.tfstate"' >> backend.hcl
 terraform init -backend-config=backend.hcl
+../scripts/build_lambda.sh api                       # Lambda packages must exist before plan
 terraform plan -out=tfplan
 terraform apply tfplan
 ```
@@ -28,3 +31,5 @@ terraform apply tfplan
 
 - **The evidence bucket's Object Lock can't be turned off.** In GOVERNANCE mode, an admin with `s3:BypassGovernanceRetention` can still delete locked objects, which is useful for cleanup in a sandbox. Use COMPLIANCE for production: then nobody, including root, can delete objects before their retention expires.
 - **Destroying the evidence bucket requires emptying it first,** which Object Lock blocks until retention has passed (or until a governance bypass is used).
+- **The jobs table has deletion protection on.** Turn it off (`deletion_protection_enabled = false`, apply) before a deliberate teardown.
+- **API Gateway logging role is account-wide.** If the account already has one configured (`aws apigateway get-account`), set `manage_apigw_logging_role = false`. Destroying this stack doesn't unset the account setting.

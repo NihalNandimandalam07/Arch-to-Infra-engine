@@ -27,3 +27,13 @@ output "evidence_bucket_arn" {
   description = "ARN of the evidence bucket."
   value       = module.evidence_bucket.arn
 }
+
+output "jobs_table_name" {
+  description = "DynamoDB table holding job records."
+  value       = aws_dynamodb_table.jobs.name
+}
+
+output "api_url" {
+  description = "Base URL of the engine API (IAM/SigV4 auth)."
+  value       = aws_api_gateway_stage.v1.invoke_url
+}

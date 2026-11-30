@@ -63,3 +63,15 @@ variable "tags" {
   type        = map(string)
   default     = {}
 }
+
+variable "log_retention_days" {
+  description = "Retention for the engine's CloudWatch log groups."
+  type        = number
+  default     = 30
+}
+
+variable "manage_apigw_logging_role" {
+  description = "Create the account-wide API Gateway CloudWatch logging role. Set false if the account already has one."
+  type        = bool
+  default     = true
+}
