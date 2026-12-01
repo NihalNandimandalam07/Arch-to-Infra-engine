@@ -16,10 +16,17 @@ dev = [
     "pytest>=8.3",
     "ruff>=0.8",
 ]
+ingest = [
+    "pillow>=13.0.0",
+    "pypdfium2>=5.15.2",
+]
 
 [tool.uv]
 # Not an installable package: Lambda/AgentCore code under src/ is packaged per component.
 package = false
+# Component groups (e.g. ingest) are installed locally for tests; scripts/build_lambda.sh
+# bundles a group only into the Lambda of the same name.
+default-groups = ["dev", "ingest"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]

@@ -2,11 +2,13 @@
 # Build a Lambda package directory: build/<component>/ = third-party deps + src/<component> + src/ir.
 # Terraform zips that directory (archive_file), so run this before `terraform plan`.
 #
-# Dependencies are the project's runtime deps (uv.lock, no dev group), installed as Linux arm64
-# wheels for Python 3.12, so the package works on Lambda even when built on a Mac.
-# boto3 is not bundled: the Lambda Python runtime provides it.
+# Dependencies are the project's runtime deps (uv.lock), plus the dependency group named after the
+# component if pyproject.toml defines one (e.g. `ingest`). No other groups (dev, other components)
+# are included. They are installed as Linux arm64 wheels for Python 3.12 targeting glibc 2.34
+# (manylinux_2_34), the Amazon Linux 2023 base of Lambda's python3.12 runtime, so the package works
+# on Lambda even when built on a Mac. boto3 is not bundled: the Lambda Python runtime provides it.
 #
-# Usage: scripts/build_lambda.sh api
+# Usage: scripts/build_lambda.sh api | ingest
 set -euo pipefail
 
 component="${1:?usage: build_lambda.sh <component>}"
@@ -21,11 +23,15 @@ mkdir -p "$out"
 
 reqs="$(mktemp)"
 trap 'rm -f "$reqs"' EXIT
-uv export --project "$root" --frozen --no-dev --no-hashes --no-emit-project \
+groups=(--no-default-groups)
+if grep -Eq "^${component} = \[" "$root/pyproject.toml"; then
+  groups+=(--group "$component")
+fi
+uv export --project "$root" --frozen "${groups[@]}" --no-hashes --no-emit-project \
   --format requirements-txt --output-file "$reqs" >/dev/null
 
 uv pip install --quiet --requirements "$reqs" --target "$out" \
-  --python-platform aarch64-manylinux2014 --python-version 3.12 --only-binary :all:
+  --python-platform aarch64-manylinux_2_34 --python-version 3.12 --only-binary :all:
 
 # Source: the component plus the shared IR package (schema + validator), without tests/examples.
 rsync -a --exclude '__pycache__' "$src" "$out/"
