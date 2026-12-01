@@ -64,7 +64,7 @@ The table below maps each box in the reference diagram to what we build.
 | Diagram box | Implementation | Code location |
 |---|---|---|
 | API Layer | API Gateway (REST) + Lambda handlers | `src/api/`, `infra/api.tf` |
-| Storage & Extraction | S3 artifacts bucket, extraction Lambda (Bedrock Converse, multimodal), Bedrock Guardrail | `src/extraction/`, `infra/storage.tf` |
+| Storage & Extraction | S3 artifacts bucket; ingest Lambda (file checks, PDF rendering, normalisation); extraction Lambda (Bedrock Converse, multimodal); Bedrock Guardrail | `src/ingest/`, `src/extraction/`, `infra/storage.tf`, `infra/ingest.tf` |
 | Architecture IR | JSON Schema + semantic validator | `src/ir/` |
 | Bedrock AgentCore | One AgentCore Runtime with the orchestrator and 4 agents (Strands) | `src/agents/`, `infra/agentcore.tf` |
 | Terraform Generation tools (7) | Deterministic Python tools called by the Generation agent | `src/tools/` |
@@ -103,7 +103,7 @@ stateDiagram-v2
 
 | State | Type | What it does | Output (S3, under `jobs/<job_id>/`) |
 |---|---|---|---|
-| **Ingest & Preprocess** | Lambda | Checks magic bytes (not just the file extension) and size (≤ 10 MB). Computes SHA-256. Renders PDF page 1 to PNG and normalizes resolution. | `input/diagram.<ext>`, `input/diagram.png` |
+| **Ingest & Preprocess** | Lambda | Claims the job (see below). Reads the exact uploaded object version. Checks size (≤ 10 MB) and the real type from magic bytes (PNG, JPEG or PDF; the file name is ignored). Computes SHA-256. Renders PDF page 1 with PDFium, or decodes the image with Pillow (only the detected format, decompression-bomb limit 50 MP). Writes a fresh RGB PNG, longest side ≤ 1568 px (configurable) and ≤ 3.75 MB (Bedrock's per-image limit). A file that fails a check marks the job `FAILED` with a reason code. | `input/normalized.png`, `input/ingest.json` (hashes, type, size, page count, dimensions) |
 | **Diagram Extraction** | Lambda | Calls Bedrock Converse with the image. The IR schema is a strict tool definition, with `tool_choice: auto` and an explicit instruction to call it. We don't force the tool choice because newer Claude models (e.g. Opus 5.5, Sonnet 5.5) reject it, and the code should keep working after a model upgrade. Runs every extracted text field through `ApplyGuardrail`. Validates against the schema and semantic rules. Retries once with the validation errors. | `ir/extracted.json` |
 | **Review IR** | Lambda + `.waitForTaskToken` | Publishes the review email and stores the task token in DynamoDB. Waits up to 7 days. | (waits) |
 | **Execute Multi-Agent Workflow** | Lambda + `.waitForTaskToken` | Invokes the AgentCore Runtime asynchronously with `{job_id, mode: generate\|repair, attempt, errors?}`. When finished, the agent calls `SendTaskSuccess`. | `analysis/*.json`, `ir/enriched.json`, `terraform/attempt-<n>/` |
@@ -114,6 +114,10 @@ stateDiagram-v2
 | **Record Decision** | Lambda | Writes the decision JSON, which includes the SHA-256 of the approved Terraform zip, and updates DynamoDB. Then calls the evidence recorder for the `decision` checkpoint (§13.1). | `approval/decision.json` |
 
 Job status in DynamoDB moves through: `CREATED → INGESTED → EXTRACTED → AWAITING_REVIEW → GENERATING → VALIDATING → AWAITING_APPROVAL → APPROVED | REJECTED | NEEDS_ATTENTION | FAILED`.
+
+**Starting a job and ingest idempotency.** S3 sends `Object Created` events to EventBridge (the artifacts bucket has EventBridge notifications on). The rule starts one execution per event, so duplicate events or a repeated upload can start more than one execution for a job. The Ingest Lambda therefore **claims** the job first: a conditional update that only succeeds while the job is `CREATED` and not yet claimed by another execution (`execution_arn`). A claim by the same execution succeeds again, so Step Functions retries are safe. Executions that lose the claim end as `Ignored`. Only the first upload of a job is processed, and a `FAILED` job is never re-ingested: the user creates a new job. If the Lambda fails unexpectedly, a `MarkFailed` state records `failure: {code: internal_error, message: <error name>, stage: ingest}` on the job, but only if this execution owns it.
+
+A job's `failure` field (`{code, message, stage}`) and its `ingest` results are returned by `GET /jobs/{id}`. Ingest failure codes are `unsupported_file_type`, `file_too_large`, `invalid_image`, `image_too_large`, `invalid_pdf` and `internal_error`.
 
 ### Why the agent call is asynchronous
 
@@ -126,7 +130,7 @@ An agent run (4 agents plus tool calls) can take longer than Lambda's 15-minute 
 | Method & path | Auth | Purpose |
 |---|---|---|
 | `POST /jobs` | IAM (SigV4) | Body: `{filename, deployment: {...}}`. `deployment` is validated against the IR schema's `deployment` definition, and `filename` must end in `.png`, `.jpg`/`.jpeg` or `.pdf`. Creates the job (`CREATED`, requester = caller's IAM ARN) and returns `201 {job_id, status, upload: {url, fields, key, max_bytes, expires_in}}`: a **presigned S3 POST**, valid for 15 min. |
-| *(S3 upload)* | presigned | The client sends a multipart form POST to `upload.url` with every `upload.fields` entry plus `file`. The diagram lands at `jobs/<job_id>/input/diagram.<ext>`. An S3 → EventBridge rule then starts the state machine (added with the Ingest step). |
+| *(S3 upload)* | presigned | The client sends a multipart form POST to `upload.url` with every `upload.fields` entry plus `file`. The diagram lands at `jobs/<job_id>/input/diagram.<ext>`. An S3 → EventBridge rule (`a2i-diagram-uploaded-rule`, key pattern `jobs/*/input/diagram.*`) then starts the state machine. |
 | `GET /jobs/{id}` | IAM | Status, timestamps, deployment, attempt count and artifact links. `404` if the job doesn't exist. |
 | `GET /jobs/{id}/ir` | IAM | Extracted IR, open questions and a presigned link to the diagram. |
 | `POST /jobs/{id}/review` | IAM | Body: `{decision: accept\|reject, ir, answers, reviewer}`. Validates the IR against the schema and checks blocking questions are answered. Stores `ir/reviewed.json` and resumes the workflow. |
@@ -391,7 +395,8 @@ For failed jobs (`REJECTED`, `NEEDS_ATTENTION`), the last validation report and 
 infra/                 Terraform for the engine itself (+ bootstrap/ for the state bucket)
 src/
   api/                 API Lambda handlers
-  extraction/          Ingest + Bedrock extraction Lambdas
+  ingest/              Ingest Lambda: file checks, PDF rendering, normalised PNG
+  extraction/          Bedrock extraction Lambda
   ir/                  schema.json, validate.py, examples/
   agents/              Strands orchestrator + 4 agents (AgentCore entrypoint)
   tools/               7 deterministic generation tools + Jinja2 templates
