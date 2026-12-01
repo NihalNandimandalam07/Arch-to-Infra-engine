@@ -1,0 +1,259 @@
+# Job workflow (DESIGN.md §4): Step Functions, started by an EventBridge rule when a diagram is
+# uploaded. This step contains Ingest only; Extract, Review and later states are added next.
+
+locals {
+  workflow_name = "${var.name_prefix}-job-workflow"
+
+  workflow_definition = {
+    Comment = "Diagram-to-infrastructure job. Input: the S3 Object Created event."
+    StartAt = "Prepare"
+    States = {
+      # Pull what later states need out of the S3 event. The job id is the 2nd key segment:
+      # jobs/<job_id>/input/diagram.<ext>
+      Prepare = {
+        Type = "Pass"
+        Parameters = {
+          "job_id.$"        = "States.ArrayGetItem(States.StringSplit($.detail.object.key, '/'), 1)"
+          "execution_arn.$" = "$$.Execution.Id"
+          "s3.$"            = "$.detail"
+        }
+        Next = "Ingest"
+      }
+
+      Ingest = {
+        Type     = "Task"
+        Resource = "arn:${data.aws_partition.current.partition}:states:::lambda:invoke"
+        Parameters = {
+          FunctionName = aws_lambda_function.ingest.arn
+          "Payload.$"  = "$"
+        }
+        ResultSelector = { "result.$" = "$.Payload" }
+        ResultPath     = "$.ingest"
+        TimeoutSeconds = 180
+        Retry = [{
+          ErrorEquals = [
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException",
+            "Lambda.TooManyRequestsException",
+          ]
+          IntervalSeconds = 2
+          MaxAttempts     = 3
+          BackoffRate     = 2
+        }]
+        Catch = [{ ErrorEquals = ["States.ALL"], ResultPath = "$.error", Next = "MarkFailed" }]
+        Next  = "IngestOutcome"
+      }
+
+      IngestOutcome = {
+        Type = "Choice"
+        Choices = [
+          { Variable = "$.ingest.result.status", StringEquals = "INGESTED", Next = "Ingested" },
+          { Variable = "$.ingest.result.status", StringEquals = "IGNORED", Next = "Ignored" },
+        ]
+        Default = "Rejected" # FAILED: the Lambda already recorded the reason on the job
+      }
+
+      # Placeholder end state: becomes "Extract" in the next step.
+      Ingested = { Type = "Succeed" }
+
+      # Duplicate event, or an upload with no matching job: nothing to do.
+      Ignored = { Type = "Succeed" }
+
+      Rejected = {
+        Type  = "Fail"
+        Error = "IngestRejected"
+        Cause = "The upload was rejected; see the job's failure field."
+      }
+
+      # Unexpected error: record it on the job (unless another execution owns the job).
+      MarkFailed = {
+        Type     = "Task"
+        Resource = "arn:${data.aws_partition.current.partition}:states:::dynamodb:updateItem"
+        Parameters = {
+          TableName                = aws_dynamodb_table.jobs.name
+          Key                      = { job_id = { "S.$" = "$.job_id" } }
+          UpdateExpression         = "SET #s = :failed, failure = :failure, updated_at = :now"
+          ConditionExpression      = "#s = :created AND (attribute_not_exists(execution_arn) OR execution_arn = :me)"
+          ExpressionAttributeNames = { "#s" = "status" }
+          ExpressionAttributeValues = {
+            ":failed"  = { S = "FAILED" }
+            ":created" = { S = "CREATED" }
+            ":me"      = { "S.$" = "$.execution_arn" }
+            ":now"     = { "S.$" = "$$.State.EnteredTime" }
+            ":failure" = {
+              M = {
+                code    = { S = "internal_error" }
+                message = { "S.$" = "$.error.Error" }
+                stage   = { S = "ingest" }
+              }
+            }
+          }
+        }
+        Catch = [{ ErrorEquals = ["States.ALL"], ResultPath = "$.mark_failed_error", Next = "WorkflowFailed" }]
+        Next  = "WorkflowFailed"
+      }
+
+      WorkflowFailed = {
+        Type  = "Fail"
+        Error = "WorkflowFailed"
+        Cause = "Unexpected error; see the execution history."
+      }
+    }
+  }
+}
+
+# --- State machine ----------------------------------------------------------------------------
+
+data "aws_iam_policy_document" "states_assume" {
+  statement {
+    actions = ["sts:AssumeRole"]
+
+    principals {
+      type        = "Service"
+      identifiers = ["states.amazonaws.com"]
+    }
+
+    condition {
+      test     = "StringEquals"
+      variable = "aws:SourceAccount"
+      values   = [local.account_id]
+    }
+  }
+}
+
+resource "aws_iam_role" "workflow" {
+  name               = "${local.workflow_name}-role"
+  assume_role_policy = data.aws_iam_policy_document.states_assume.json
+}
+
+data "aws_iam_policy_document" "workflow" {
+  statement {
+    sid       = "InvokeSteps"
+    actions   = ["lambda:InvokeFunction"]
+    resources = [aws_lambda_function.ingest.arn, "${aws_lambda_function.ingest.arn}:*"]
+  }
+
+  statement {
+    sid       = "MarkJobsFailed"
+    actions   = ["dynamodb:UpdateItem"]
+    resources = [aws_dynamodb_table.jobs.arn]
+  }
+
+  statement {
+    sid       = "EngineKeyViaDynamoDB"
+    actions   = ["kms:Decrypt", "kms:GenerateDataKey"]
+    resources = [aws_kms_key.engine.arn]
+
+    condition {
+      test     = "StringEquals"
+      variable = "kms:ViaService"
+      values   = ["dynamodb.${var.region}.amazonaws.com"]
+    }
+  }
+
+  # Step Functions logging uses CloudWatch Logs "vended log" delivery, which only supports "*".
+  statement {
+    sid = "LogDelivery"
+    actions = [
+      "logs:CreateLogDelivery",
+      "logs:GetLogDelivery",
+      "logs:UpdateLogDelivery",
+      "logs:DeleteLogDelivery",
+      "logs:ListLogDeliveries",
+      "logs:PutResourcePolicy",
+      "logs:DescribeResourcePolicies",
+      "logs:DescribeLogGroups",
+    ]
+    resources = ["*"]
+  }
+}
+
+resource "aws_iam_role_policy" "workflow" {
+  name   = "${local.workflow_name}-policy"
+  role   = aws_iam_role.workflow.id
+  policy = data.aws_iam_policy_document.workflow.json
+}
+
+resource "aws_cloudwatch_log_group" "workflow" {
+  name              = "/aws/vendedlogs/states/${local.workflow_name}"
+  retention_in_days = var.log_retention_days
+  kms_key_id        = aws_kms_key.engine.arn
+}
+
+resource "aws_sfn_state_machine" "workflow" {
+  name       = local.workflow_name
+  role_arn   = aws_iam_role.workflow.arn
+  type       = "STANDARD"
+  definition = jsonencode(local.workflow_definition)
+
+  logging_configuration {
+    log_destination        = "${aws_cloudwatch_log_group.workflow.arn}:*"
+    include_execution_data = false # job data stays in DynamoDB/S3, not in logs
+    level                  = "ALL"
+  }
+
+  depends_on = [aws_iam_role_policy.workflow]
+}
+
+# --- Trigger: diagram uploaded -> start the workflow -----------------------------------------
+
+resource "aws_cloudwatch_event_rule" "diagram_uploaded" {
+  name        = "${var.name_prefix}-diagram-uploaded-rule"
+  description = "Starts the job workflow when a diagram is uploaded to the artifacts bucket"
+
+  event_pattern = jsonencode({
+    source        = ["aws.s3"]
+    "detail-type" = ["Object Created"]
+    detail = {
+      bucket = { name = [module.artifacts_bucket.id] }
+      object = { key = [{ wildcard = "jobs/*/input/diagram.*" }] }
+    }
+  })
+}
+
+data "aws_iam_policy_document" "events_assume" {
+  statement {
+    actions = ["sts:AssumeRole"]
+
+    principals {
+      type        = "Service"
+      identifiers = ["events.amazonaws.com"]
+    }
+
+    condition {
+      test     = "StringEquals"
+      variable = "aws:SourceAccount"
+      values   = [local.account_id]
+    }
+  }
+}
+
+resource "aws_iam_role" "events_start_workflow" {
+  name               = "${var.name_prefix}-events-start-workflow-role"
+  assume_role_policy = data.aws_iam_policy_document.events_assume.json
+}
+
+resource "aws_iam_role_policy" "events_start_workflow" {
+  name = "${var.name_prefix}-events-start-workflow-policy"
+  role = aws_iam_role.events_start_workflow.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect   = "Allow"
+      Action   = "states:StartExecution"
+      Resource = aws_sfn_state_machine.workflow.arn
+    }]
+  })
+}
+
+resource "aws_cloudwatch_event_target" "start_workflow" {
+  rule     = aws_cloudwatch_event_rule.diagram_uploaded.name
+  arn      = aws_sfn_state_machine.workflow.arn
+  role_arn = aws_iam_role.events_start_workflow.arn
+
+  retry_policy {
+    maximum_event_age_in_seconds = 3600
+    maximum_retry_attempts       = 10
+  }
+}

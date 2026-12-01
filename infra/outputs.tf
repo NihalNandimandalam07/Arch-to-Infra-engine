@@ -37,3 +37,13 @@ output "api_url" {
   description = "Base URL of the engine API (IAM/SigV4 auth)."
   value       = aws_api_gateway_stage.v1.invoke_url
 }
+
+output "workflow_arn" {
+  description = "ARN of the job workflow (Step Functions)."
+  value       = aws_sfn_state_machine.workflow.arn
+}
+
+output "ingest_function_name" {
+  description = "Name of the Ingest Lambda."
+  value       = aws_lambda_function.ingest.function_name
+}

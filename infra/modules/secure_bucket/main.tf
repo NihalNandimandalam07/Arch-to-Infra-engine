@@ -168,3 +168,9 @@ resource "aws_s3_bucket_policy" "this" {
 
   depends_on = [aws_s3_bucket_public_access_block.this]
 }
+
+resource "aws_s3_bucket_notification" "this" {
+  count       = var.eventbridge_notifications ? 1 : 0
+  bucket      = aws_s3_bucket.this.id
+  eventbridge = true
+}

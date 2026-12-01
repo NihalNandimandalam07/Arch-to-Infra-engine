@@ -75,3 +75,14 @@ variable "manage_apigw_logging_role" {
   type        = bool
   default     = true
 }
+
+variable "diagram_max_long_edge" {
+  description = "Longest side, in pixels, of the normalised PNG sent to the model. Larger keeps small text readable but costs more tokens."
+  type        = number
+  default     = 1568
+
+  validation {
+    condition     = var.diagram_max_long_edge >= 512 && var.diagram_max_long_edge <= 8000
+    error_message = "diagram_max_long_edge must be between 512 and 8000."
+  }
+}

@@ -101,7 +101,7 @@ resource "aws_lambda_function" "api" {
       JOBS_TABLE             = aws_dynamodb_table.jobs.name
       ARTIFACTS_BUCKET       = module.artifacts_bucket.id
       UPLOAD_EXPIRES_SECONDS = "900"
-      MAX_UPLOAD_BYTES       = tostring(10 * 1024 * 1024)
+      MAX_UPLOAD_BYTES       = tostring(local.max_upload_bytes)
     }
   }
 

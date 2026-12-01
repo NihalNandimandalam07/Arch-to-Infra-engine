@@ -13,6 +13,9 @@ module "artifacts_bucket" {
 
   current_version_expiration_days    = var.artifacts_expiration_days
   noncurrent_version_expiration_days = 30
+
+  # Uploaded diagrams start the workflow via an EventBridge rule (workflow.tf).
+  eventbridge_notifications = true
 }
 
 # Write-once audit trail: IR, plan, reports, Terraform zip and approval decision per job.

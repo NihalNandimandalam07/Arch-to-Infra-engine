@@ -38,3 +38,9 @@ variable "noncurrent_version_expiration_days" {
   type        = number
   default     = null
 }
+
+variable "eventbridge_notifications" {
+  description = "Send this bucket's S3 events (e.g. Object Created) to Amazon EventBridge."
+  type        = bool
+  default     = false
+}

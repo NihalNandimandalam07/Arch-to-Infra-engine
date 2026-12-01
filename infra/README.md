@@ -7,12 +7,14 @@ The main Terraform stack for the engine's own AWS resources. State lives in the 
 | File | Resources |
 |---|---|
 | `kms.tf` | Engine KMS key `alias/<prefix>-engine` (yearly rotation), usable by CloudWatch Logs for this account's log groups |
-| `storage.tf` | Artifacts bucket (per-job working files, expire after 90 days) and evidence bucket (Object Lock, default 90-day GOVERNANCE retention) |
+| `storage.tf` | Artifacts bucket (per-job working files, expire after 90 days; sends S3 events to EventBridge) and evidence bucket (Object Lock, default 90-day GOVERNANCE retention) |
 | `jobs.tf` | DynamoDB `<prefix>-jobs` table (on-demand, engine KMS key, point-in-time recovery, deletion protection) |
 | `api.tf` | Intake API: REST API `<prefix>-api` (stage `v1`, IAM auth, access logs, throttling), Lambda `<prefix>-api-fn` and its role, and the account-wide API Gateway logging role |
-| `modules/secure_bucket/` | Internal module: versioned, SSE-KMS, public access blocked, ACLs off, TLS only, wrong-key uploads denied, optional Object Lock |
+| `ingest.tf` | Ingest Lambda `<prefix>-ingest-fn` (2 GB, 120 s) and its role: reads uploaded diagrams, writes `normalized.png` and `ingest.json`, updates jobs |
+| `workflow.tf` | Step Functions `<prefix>-job-workflow` (Prepare → Ingest → outcome; failures recorded on the job), its role and log group, and the EventBridge rule that starts it when `jobs/*/input/diagram.*` is uploaded |
+| `modules/secure_bucket/` | Internal module: versioned, SSE-KMS, public access blocked, ACLs off, TLS only, wrong-key uploads denied, optional Object Lock, optional EventBridge notifications |
 
-Later phases add `workflow.tf`, `agentcore.tf` and others here.
+Later phases add `agentcore.tf` and others here.
 
 ## Usage
 
@@ -23,6 +25,7 @@ terraform -chdir=bootstrap output -raw backend_config > backend.hcl
 echo 'key = "engine/terraform.tfstate"' >> backend.hcl
 terraform init -backend-config=backend.hcl
 ../scripts/build_lambda.sh api                       # Lambda packages must exist before plan
+../scripts/build_lambda.sh ingest
 terraform plan -out=tfplan
 terraform apply tfplan
 ```
