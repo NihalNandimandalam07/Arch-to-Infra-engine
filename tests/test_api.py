@@ -181,6 +181,19 @@ def test_get_job_returns_public_fields(aws):
     assert "upload_key" not in out
 
 
+def test_get_job_includes_ingest_and_failure_details(aws):
+    job_id = body_of(post_jobs({"filename": "a.png", "deployment": deployment()}))["job_id"]
+    failure = {"code": "unsupported_file_type", "message": "no", "stage": "ingest"}
+    boto3.resource("dynamodb").Table(TABLE).update_item(
+        Key={"job_id": job_id},
+        UpdateExpression="SET failure = :f, execution_arn = :e",
+        ExpressionAttributeValues={":f": failure, ":e": "arn:aws:states:::execution:x"},
+    )
+    out = body_of(get_job(job_id))
+    assert out["failure"] == failure
+    assert "execution_arn" not in out  # internal
+
+
 def test_get_unknown_job_is_404(aws):
     assert get_job("0" * 32)["statusCode"] == 404
 

@@ -206,6 +206,8 @@ _PUBLIC_FIELDS = (
     "media_type",
     "deployment",
     "attempt",
+    "ingest",  # set by the Ingest step: sha256, detected type, size, normalized image
+    "failure",  # set when a job fails: {code, message, stage}
 )
 
 
