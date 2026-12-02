@@ -184,13 +184,19 @@ def test_get_job_returns_public_fields(aws):
 def test_get_job_includes_ingest_and_failure_details(aws):
     job_id = body_of(post_jobs({"filename": "a.png", "deployment": deployment()}))["job_id"]
     failure = {"code": "unsupported_file_type", "message": "no", "stage": "ingest"}
+    evidence = {"intake": {"manifest_key": "jobs/x/manifest/01-intake.json", "files": 3}}
     boto3.resource("dynamodb").Table(TABLE).update_item(
         Key={"job_id": job_id},
-        UpdateExpression="SET failure = :f, execution_arn = :e",
-        ExpressionAttributeValues={":f": failure, ":e": "arn:aws:states:::execution:x"},
+        UpdateExpression="SET failure = :f, evidence = :v, execution_arn = :e",
+        ExpressionAttributeValues={
+            ":f": failure,
+            ":v": evidence,
+            ":e": "arn:aws:states:::execution:x",
+        },
     )
     out = body_of(get_job(job_id))
     assert out["failure"] == failure
+    assert out["evidence"] == evidence
     assert "execution_arn" not in out  # internal
 
 
