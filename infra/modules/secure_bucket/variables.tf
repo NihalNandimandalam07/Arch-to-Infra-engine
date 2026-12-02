@@ -44,3 +44,9 @@ variable "eventbridge_notifications" {
   type        = bool
   default     = false
 }
+
+variable "extra_policy_json" {
+  description = "Extra bucket-policy statements (an IAM policy JSON document) merged into the baseline policy. Statement Sids must not clash with the baseline's."
+  type        = string
+  default     = null
+}

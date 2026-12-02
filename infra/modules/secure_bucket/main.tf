@@ -105,6 +105,9 @@ resource "aws_s3_bucket_lifecycle_configuration" "this" {
 }
 
 data "aws_iam_policy_document" "this" {
+  # Caller-supplied statements (e.g. single-writer rules) are merged with the baseline below.
+  source_policy_documents = var.extra_policy_json == null ? [] : [var.extra_policy_json]
+
   statement {
     sid       = "DenyInsecureTransport"
     effect    = "Deny"
