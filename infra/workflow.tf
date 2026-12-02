@@ -1,8 +1,22 @@
 # Job workflow (DESIGN.md §4): Step Functions, started by an EventBridge rule when a diagram is
-# uploaded. This step contains Ingest only; Extract, Review and later states are added next.
+# uploaded. Contains Ingest and the intake evidence checkpoint; Extract, Review and later states
+# are added next.
 
 locals {
   workflow_name = "${var.name_prefix}-job-workflow"
+
+  # Retry transient Lambda service errors only; errors raised by our code are not retried.
+  lambda_retry = [{
+    ErrorEquals = [
+      "Lambda.ServiceException",
+      "Lambda.AWSLambdaException",
+      "Lambda.SdkClientException",
+      "Lambda.TooManyRequestsException",
+    ]
+    IntervalSeconds = 2
+    MaxAttempts     = 3
+    BackoffRate     = 2
+  }]
 
   workflow_definition = {
     Comment = "Diagram-to-infrastructure job. Input: the S3 Object Created event."
@@ -30,28 +44,38 @@ locals {
         ResultSelector = { "result.$" = "$.Payload" }
         ResultPath     = "$.ingest"
         TimeoutSeconds = 180
-        Retry = [{
-          ErrorEquals = [
-            "Lambda.ServiceException",
-            "Lambda.AWSLambdaException",
-            "Lambda.SdkClientException",
-            "Lambda.TooManyRequestsException",
-          ]
-          IntervalSeconds = 2
-          MaxAttempts     = 3
-          BackoffRate     = 2
-        }]
-        Catch = [{ ErrorEquals = ["States.ALL"], ResultPath = "$.error", Next = "MarkFailed" }]
-        Next  = "IngestOutcome"
+        Retry          = local.lambda_retry
+        Catch          = [{ ErrorEquals = ["States.ALL"], ResultPath = "$.error", Next = "IngestFailed" }]
+        Next           = "IngestOutcome"
       }
 
       IngestOutcome = {
         Type = "Choice"
         Choices = [
-          { Variable = "$.ingest.result.status", StringEquals = "INGESTED", Next = "Ingested" },
+          { Variable = "$.ingest.result.status", StringEquals = "INGESTED", Next = "RecordIntakeEvidence" },
           { Variable = "$.ingest.result.status", StringEquals = "IGNORED", Next = "Ignored" },
         ]
         Default = "Rejected" # FAILED: the Lambda already recorded the reason on the job
+      }
+
+      # Seal the original diagram, the normalised PNG and the request in the evidence bucket.
+      RecordIntakeEvidence = {
+        Type     = "Task"
+        Resource = "arn:${data.aws_partition.current.partition}:states:::lambda:invoke"
+        Parameters = {
+          FunctionName = aws_lambda_function.evidence.arn
+          Payload = {
+            "job_id.$"        = "$.job_id"
+            "execution_arn.$" = "$.execution_arn"
+            checkpoint        = "intake"
+          }
+        }
+        ResultSelector = { "result.$" = "$.Payload" }
+        ResultPath     = "$.evidence"
+        TimeoutSeconds = 90
+        Retry          = local.lambda_retry
+        Catch          = [{ ErrorEquals = ["States.ALL"], ResultPath = "$.error", Next = "EvidenceFailed" }]
+        Next           = "Ingested"
       }
 
       # Placeholder end state: becomes "Extract" in the next step.
@@ -66,7 +90,21 @@ locals {
         Cause = "The upload was rejected; see the job's failure field."
       }
 
-      # Unexpected error: record it on the job (unless another execution owns the job).
+      # Which stage failed, for the job's failure record.
+      IngestFailed = {
+        Type       = "Pass"
+        Result     = { stage = "ingest", code = "internal_error" }
+        ResultPath = "$.failed"
+        Next       = "MarkFailed"
+      }
+      EvidenceFailed = {
+        Type       = "Pass"
+        Result     = { stage = "evidence", code = "evidence_not_recorded" }
+        ResultPath = "$.failed"
+        Next       = "MarkFailed"
+      }
+
+      # Unexpected error: record it on the job, unless another execution owns the job.
       MarkFailed = {
         Type     = "Task"
         Resource = "arn:${data.aws_partition.current.partition}:states:::dynamodb:updateItem"
@@ -74,7 +112,7 @@ locals {
           TableName                = aws_dynamodb_table.jobs.name
           Key                      = { job_id = { "S.$" = "$.job_id" } }
           UpdateExpression         = "SET #s = :failed, failure = :failure, updated_at = :now"
-          ConditionExpression      = "#s = :created AND (attribute_not_exists(execution_arn) OR execution_arn = :me)"
+          ConditionExpression      = "execution_arn = :me OR (attribute_not_exists(execution_arn) AND #s = :created)"
           ExpressionAttributeNames = { "#s" = "status" }
           ExpressionAttributeValues = {
             ":failed"  = { S = "FAILED" }
@@ -83,9 +121,9 @@ locals {
             ":now"     = { "S.$" = "$$.State.EnteredTime" }
             ":failure" = {
               M = {
-                code    = { S = "internal_error" }
+                code    = { "S.$" = "$.failed.code" }
                 message = { "S.$" = "$.error.Error" }
-                stage   = { S = "ingest" }
+                stage   = { "S.$" = "$.failed.stage" }
               }
             }
           }
@@ -129,9 +167,14 @@ resource "aws_iam_role" "workflow" {
 
 data "aws_iam_policy_document" "workflow" {
   statement {
-    sid       = "InvokeSteps"
-    actions   = ["lambda:InvokeFunction"]
-    resources = [aws_lambda_function.ingest.arn, "${aws_lambda_function.ingest.arn}:*"]
+    sid     = "InvokeSteps"
+    actions = ["lambda:InvokeFunction"]
+    resources = [
+      aws_lambda_function.ingest.arn,
+      "${aws_lambda_function.ingest.arn}:*",
+      aws_lambda_function.evidence.arn,
+      "${aws_lambda_function.evidence.arn}:*",
+    ]
   }
 
   statement {

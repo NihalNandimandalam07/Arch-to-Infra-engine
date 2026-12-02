@@ -47,3 +47,8 @@ output "ingest_function_name" {
   description = "Name of the Ingest Lambda."
   value       = aws_lambda_function.ingest.function_name
 }
+
+output "evidence_function_name" {
+  description = "Name of the evidence recorder Lambda (the only writer to the evidence bucket)."
+  value       = aws_lambda_function.evidence.function_name
+}
