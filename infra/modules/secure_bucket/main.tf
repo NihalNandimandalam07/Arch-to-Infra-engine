@@ -85,6 +85,22 @@ resource "aws_s3_bucket_lifecycle_configuration" "this" {
     }
   }
 
+  # Mandated by the organisation's Cloud Custodian policy, which adds this rule to every bucket.
+  # Declared here exactly as Custodian writes it, so Terraform and Custodian don't undo each
+  # other. It overlaps with "housekeeping" above; both abort unfinished uploads after 7 days.
+  rule {
+    id     = "custodian-multipart-abort"
+    status = "Enabled"
+
+    filter {
+      prefix = ""
+    }
+
+    abort_incomplete_multipart_upload {
+      days_after_initiation = 7
+    }
+  }
+
   depends_on = [aws_s3_bucket_versioning.this]
 }
 

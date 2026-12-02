@@ -105,6 +105,21 @@ resource "aws_s3_bucket_lifecycle_configuration" "state" {
     }
   }
 
+  # Mandated by the organisation's Cloud Custodian policy, which adds this rule to every bucket.
+  # Declared here exactly as Custodian writes it, so Terraform and Custodian don't undo each other.
+  rule {
+    id     = "custodian-multipart-abort"
+    status = "Enabled"
+
+    filter {
+      prefix = ""
+    }
+
+    abort_incomplete_multipart_upload {
+      days_after_initiation = 7
+    }
+  }
+
   # Lifecycle rules on noncurrent versions need versioning in place first.
   depends_on = [aws_s3_bucket_versioning.state]
 }
