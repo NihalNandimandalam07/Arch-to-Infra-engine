@@ -7,12 +7,13 @@ The main Terraform stack for the engine's own AWS resources. State lives in the 
 | File | Resources |
 |---|---|
 | `kms.tf` | Engine KMS key `alias/<prefix>-engine` (yearly rotation), usable by CloudWatch Logs for this account's log groups |
-| `storage.tf` | Artifacts bucket (per-job working files, expire after 90 days; sends S3 events to EventBridge) and evidence bucket (Object Lock, default 90-day GOVERNANCE retention) |
+| `storage.tf` | Artifacts bucket (per-job working files, expire after 90 days; sends S3 events to EventBridge) and evidence bucket (Object Lock, default 90-day GOVERNANCE retention; only the evidence recorder may write) |
 | `jobs.tf` | DynamoDB `<prefix>-jobs` table (on-demand, engine KMS key, point-in-time recovery, deletion protection) |
 | `api.tf` | Intake API: REST API `<prefix>-api` (stage `v1`, IAM auth, access logs, throttling), Lambda `<prefix>-api-fn` and its role, and the account-wide API Gateway logging role |
 | `ingest.tf` | Ingest Lambda `<prefix>-ingest-fn` (2 GB, 120 s) and its role: reads uploaded diagrams, writes `normalized.png` and `ingest.json`, updates jobs |
-| `workflow.tf` | Step Functions `<prefix>-job-workflow` (Prepare → Ingest → outcome; failures recorded on the job), its role and log group, and the EventBridge rule that starts it when `jobs/*/input/diagram.*` is uploaded |
-| `modules/secure_bucket/` | Internal module: versioned, SSE-KMS, public access blocked, ACLs off, TLS only, wrong-key uploads denied, optional Object Lock, optional EventBridge notifications |
+| `workflow.tf` | Step Functions `<prefix>-job-workflow` (Prepare → Ingest → RecordIntakeEvidence → outcome; failures recorded on the job with their stage), its role and log group, and the EventBridge rule that starts it when `jobs/*/input/diagram.*` is uploaded |
+| `evidence.tf` | Evidence recorder Lambda `<prefix>-record-evidence-fn` and its role: the only principal allowed to write to the evidence bucket (policy in `storage.tf`) |
+| `modules/secure_bucket/` | Internal module: versioned, SSE-KMS, public access blocked, ACLs off, TLS only, wrong-key uploads denied, optional Object Lock, optional EventBridge notifications, optional extra policy statements |
 
 Later phases add `agentcore.tf` and others here.
 
@@ -26,6 +27,7 @@ echo 'key = "engine/terraform.tfstate"' >> backend.hcl
 terraform init -backend-config=backend.hcl
 ../scripts/build_lambda.sh api                       # Lambda packages must exist before plan
 ../scripts/build_lambda.sh ingest
+../scripts/build_lambda.sh evidence
 terraform plan -out=tfplan
 terraform apply tfplan
 ```
@@ -36,3 +38,4 @@ terraform apply tfplan
 - **Destroying the evidence bucket requires emptying it first,** which Object Lock blocks until retention has passed (or until a governance bypass is used).
 - **The jobs table has deletion protection on.** Turn it off (`deletion_protection_enabled = false`, apply) before a deliberate teardown.
 - **API Gateway logging role is account-wide.** If the account already has one configured (`aws apigateway get-account`), set `manage_apigw_logging_role = false`. Destroying this stack doesn't unset the account setting.
+- **Only the evidence recorder can write to the evidence bucket**, administrators included (`DenyWritesExceptEvidenceRecorder`). Locked objects can still be deleted in GOVERNANCE mode with `--bypass-governance-retention`, for sandbox clean-up.

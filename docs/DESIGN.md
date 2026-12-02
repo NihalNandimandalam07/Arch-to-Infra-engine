@@ -104,6 +104,7 @@ stateDiagram-v2
 | State | Type | What it does | Output (S3, under `jobs/<job_id>/`) |
 |---|---|---|---|
 | **Ingest & Preprocess** | Lambda | Claims the job (see below). Reads the exact uploaded object version. Checks size (≤ 10 MB) and the real type from magic bytes (PNG, JPEG or PDF; the file name is ignored). Computes SHA-256. Renders PDF page 1 with PDFium, or decodes the image with Pillow (only the detected format, decompression-bomb limit 50 MP). Writes a fresh RGB PNG, longest side ≤ 1568 px (configurable) and ≤ 3.75 MB (Bedrock's per-image limit). A file that fails a check marks the job `FAILED` with a reason code. | `input/normalized.png`, `input/ingest.json` (hashes, type, size, page count, dimensions) |
+| **Record intake evidence** | Lambda | Seals the original diagram, the normalised PNG and a request snapshot in the evidence bucket, verified by SHA-256 (§13.1). Failure marks the job `FAILED` (stage `evidence`). | evidence bucket: `input/…`, `intake/job.json`, `manifest/01-intake.json` |
 | **Diagram Extraction** | Lambda | Calls Bedrock Converse with the image. The IR schema is a strict tool definition, with `tool_choice: auto` and an explicit instruction to call it. We don't force the tool choice because newer Claude models (e.g. Opus 5.5, Sonnet 5.5) reject it, and the code should keep working after a model upgrade. Runs every extracted text field through `ApplyGuardrail`. Validates against the schema and semantic rules. Retries once with the validation errors. | `ir/extracted.json` |
 | **Review IR** | Lambda + `.waitForTaskToken` | Publishes the review email and stores the task token in DynamoDB. Waits up to 7 days. | (waits) |
 | **Execute Multi-Agent Workflow** | Lambda + `.waitForTaskToken` | Invokes the AgentCore Runtime asynchronously with `{job_id, mode: generate\|repair, attempt, errors?}`. When finished, the agent calls `SendTaskSuccess`. | `analysis/*.json`, `ir/enriched.json`, `terraform/attempt-<n>/` |
@@ -350,11 +351,18 @@ The engine's own Terraform state uses an S3 backend with native locking (`use_lo
 
 The evidence bucket holds the trusted, unalterable record of each job. The artifacts bucket is the engine's workspace, where files get overwritten (e.g. on each repair attempt) and eventually expire. Evidence is a **sealed copy taken at each checkpoint**.
 
-**Mechanism.** A single Lambda, `a2i-record-evidence-fn`, is called by Step Functions at each checkpoint. For each file it:
-1. **Copies** it server-side from `artifacts/jobs/<job_id>/…` to `evidence/jobs/<job_id>/…` with S3 `CopyObject`. Data never leaves S3.
-2. **Writes only if absent:** a conditional write (`If-None-Match: *`). A second attempt to record the same file fails instead of creating a new version.
-3. **Verifies integrity:** requests an S3 SHA-256 checksum on the copy and compares it with the source's. On mismatch, the job fails.
-4. **Appends to a manifest,** `evidence/jobs/<job_id>/manifest/<seq>-<checkpoint>.json`: one file per checkpoint, each with file key, SHA-256, size, checkpoint, timestamp and the Step Functions execution ARN. Each entry is a new object, because a single growing manifest can't be rewritten under Object Lock.
+**Mechanism.** A single Lambda, `a2i-record-evidence-fn` (`src/evidence/recorder.py`), is called by Step Functions at each checkpoint with `{job_id, execution_arn, checkpoint}`. It reads the job record and refuses to run for a job owned by another execution. For each file the checkpoint covers it:
+1. **Copies** the exact object version server-side from the artifacts bucket to the **same key** in the evidence bucket with S3 `CopyObject`. Data never leaves S3.
+2. **Writes only if absent:** a conditional write (`If-None-Match: *`). S3 refuses a second write to the same key (`412 PreconditionFailed`) instead of creating a new version.
+3. **Verifies integrity:** asks S3 for a SHA-256 checksum of the copy and compares it with the hash recorded when the file was produced (e.g. by Ingest). On mismatch, the job fails.
+4. **Writes a manifest,** `jobs/<job_id>/manifest/<seq>-<checkpoint>.json`, one per checkpoint, listing each file's key, source and evidence version IDs and SHA-256, plus the checkpoint, sequence, time and execution ARN. A single growing manifest can't be rewritten under Object Lock, so each checkpoint gets its own.
+5. **Records it on the job:** `evidence.<checkpoint> = {manifest_key, manifest_version_id, files, recorded_at}`, returned by `GET /jobs/{id}`.
+
+Small JSON documents that don't exist in the artifacts bucket (e.g. the request snapshot) are written the same way: conditional `PutObject` with a SHA-256 checksum, and deterministic content so a retry produces identical bytes.
+
+**Retries are safe.** If a key already exists (an earlier attempt got that far), the existing object's checksum must equal the expected one. If it does, recording continues; if not, it's treated as tampering (`EvidenceMismatch`) and the job fails. An existing manifest is accepted only if it lists the same files and hashes.
+
+**Failure handling.** If recording fails, the workflow's `EvidenceFailed` state marks the job `FAILED` with `failure: {code: evidence_not_recorded, message: <error name>, stage: evidence}`. A job never moves past a checkpoint without its evidence.
 
 The bucket's default retention locks each object the moment it is written. No per-object lock call is needed.
 
@@ -362,7 +370,7 @@ The bucket's default retention locks each object the moment it is written. No pe
 
 | Checkpoint | Workflow state | Evidence recorded |
 |---|---|---|
-| `intake` | after Ingest & Preprocess | original diagram, normalized PNG, deployment parameters |
+| `intake` | `RecordIntakeEvidence`, after Ingest & Preprocess | `jobs/<id>/input/diagram.<ext>` (the exact uploaded version), `jobs/<id>/input/normalized.png`, and `jobs/<id>/intake/job.json`: a snapshot of the request (requester, time, filename, deployment parameters) and the ingest results |
 | `review` | after Review IR is submitted | `ir/extracted.json`, `ir/reviewed.json`, the reviewer's answers and identity |
 | `validation` | after Validate Terraform passes | `plan.json`, `plan.txt`, normalized validation report, OPA/checkov/tflint raw outputs |
 | `decision` | Record Decision | Terraform zip and its file-hash manifest, `analysis/*.json`, `approval/decision.json` |
@@ -375,7 +383,7 @@ For failed jobs (`REJECTED`, `NEEDS_ATTENTION`), the last validation report and 
 
 | Safeguard | How |
 |---|---|
-| Single writer | Only the `a2i-record-evidence-fn` role has `s3:PutObject` on the evidence bucket. The bucket policy denies `PutObject` to every other principal. Other components get read access at most. |
+| Single writer | The bucket policy statement `DenyWritesExceptEvidenceRecorder` denies `s3:PutObject` to every principal whose `aws:PrincipalArn` isn't the `a2i-record-evidence-fn` role, administrators included. Other components get read access at most. |
 | No overwrite | Conditional writes, plus versioning: any later version would leave the original version locked and visible. |
 | No deletion | Object Lock default retention. GOVERNANCE (PoC) can be bypassed only by principals with `s3:BypassGovernanceRetention`. COMPLIANCE (production) cannot be bypassed by anyone. |
 | Same encryption | Both buckets use the engine KMS key, so copies satisfy the bucket's encryption-key policy without re-encryption. |
@@ -384,8 +392,9 @@ For failed jobs (`REJECTED`, `NEEDS_ATTENTION`), the last validation report and 
 **Why not S3 replication?** Replication copies every object, including temporary files and failed attempts. It runs in the background, so a later step couldn't be sure the evidence exists yet, and it can't write manifests or check checksums. Explicit copies at checkpoints are selective, synchronous and verifiable.
 
 **When it is built:**
-- the `intake` and `review` checkpoints with Milestone 1 (Weeks 1–2);
-- `validation`, `decision` and `closure` with the approval flow (Week 5).
+- `intake`: built with Ingest (the recorder, the single-writer policy and the workflow state);
+- `review`: with the review flow (Milestone 1);
+- `validation`, `decision` and `closure`: with the approval flow (Week 5). Each adds a plan to `PLANS` in the recorder and a workflow state; the mechanism doesn't change.
 
 ---
 
@@ -402,7 +411,7 @@ src/
   tools/               7 deterministic generation tools + Jinja2 templates
   validation/          CodeBuild buildspec + report normalizer
   notifications/       Email rendering, approval page
-  evidence/            Evidence recorder Lambda (checkpoint copies + manifests)
+  evidence/            Evidence recorder Lambda (verified checkpoint copies + manifests)
 modules/               Approved modules (each with module.json)
 policies/              OPA/Rego + metadata + checkov config
 config/                naming.yaml (naming and tagging convention)
