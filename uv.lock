@@ -6,7 +6,7 @@ requires-python = "==3.12.*"
 name = "arch-to-infra-engine"
 version = "0.1.0"
 source = { virtual = "." }
-default-groups = ["dev", "ingest"]
+default-groups = ["dev", "evidence", "ingest"]
 dependencies = [
     { name = "jsonschema" },
     { name = "rfc3339-validator" },
@@ -18,6 +18,9 @@ dev = [
     { name = "moto", extra = ["dynamodb", "s3"] },
     { name = "pytest" },
     { name = "ruff" },
+]
+evidence = [
+    { name = "boto3" },
 ]
 ingest = [
     { name = "pillow" },
@@ -37,6 +40,7 @@ dev = [
     { name = "pytest", specifier = ">=8.3" },
     { name = "ruff", specifier = ">=0.8" },
 ]
+evidence = [{ name = "boto3", specifier = ">=1.44.14" }]
 ingest = [
     { name = "pillow", specifier = ">=13.0.0" },
     { name = "pypdfium2", specifier = ">=5.15.2" },

@@ -16,6 +16,9 @@ dev = [
     "pytest>=8.3",
     "ruff>=0.8",
 ]
+evidence = [
+    "boto3>=1.44.14",
+]
 ingest = [
     "pillow>=13.0.0",
     "pypdfium2>=5.15.2",
@@ -25,8 +28,9 @@ ingest = [
 # Not an installable package: Lambda/AgentCore code under src/ is packaged per component.
 package = false
 # Component groups (e.g. ingest) are installed locally for tests; scripts/build_lambda.sh
-# bundles a group only into the Lambda of the same name.
-default-groups = ["dev", "ingest"]
+# bundles a group only into the Lambda of the same name. `evidence` pins boto3 because the
+# recorder relies on conditional CopyObject (If-None-Match), newer than the runtime's copy.
+default-groups = ["dev", "ingest", "evidence"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]
