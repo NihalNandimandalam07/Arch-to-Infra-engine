@@ -86,3 +86,20 @@ variable "diagram_max_long_edge" {
     error_message = "diagram_max_long_edge must be between 512 and 8000."
   }
 }
+
+variable "extraction_model_id" {
+  description = "Claude model for diagram extraction, as a Bedrock (bedrock-mantle) model ID. Must be allowed by the organisation's SCP (DESIGN.md D9)."
+  type        = string
+  default     = "anthropic.claude-sonnet-5"
+}
+
+variable "extraction_effort" {
+  description = "Effort level for the extraction call: low, medium, high, xhigh or max. Higher reads diagrams more carefully but costs more tokens and time."
+  type        = string
+  default     = "high"
+
+  validation {
+    condition     = contains(["low", "medium", "high", "xhigh", "max"], var.extraction_effort)
+    error_message = "extraction_effort must be low, medium, high, xhigh or max."
+  }
+}

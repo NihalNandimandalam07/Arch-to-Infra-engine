@@ -52,3 +52,13 @@ output "evidence_function_name" {
   description = "Name of the evidence recorder Lambda (the only writer to the evidence bucket)."
   value       = aws_lambda_function.evidence.function_name
 }
+
+output "extraction_function_name" {
+  description = "Name of the extraction Lambda."
+  value       = aws_lambda_function.extraction.function_name
+}
+
+output "diagram_guardrail" {
+  description = "Bedrock Guardrail (id and version) that screens diagram text for prompt attacks."
+  value       = "${aws_bedrock_guardrail.diagram_text.guardrail_id}:${aws_bedrock_guardrail_version.diagram_text.version}"
+}

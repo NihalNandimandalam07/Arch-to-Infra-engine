@@ -1,6 +1,6 @@
 # Job workflow (DESIGN.md §4): Step Functions, started by an EventBridge rule when a diagram is
-# uploaded. Contains Ingest and the intake evidence checkpoint; Extract, Review and later states
-# are added next.
+# uploaded. Contains Ingest, the intake evidence checkpoint and Extract; Review IR and later
+# states are added next.
 
 locals {
   workflow_name = "${var.name_prefix}-job-workflow"
@@ -75,11 +75,45 @@ locals {
         TimeoutSeconds = 90
         Retry          = local.lambda_retry
         Catch          = [{ ErrorEquals = ["States.ALL"], ResultPath = "$.error", Next = "EvidenceFailed" }]
-        Next           = "Ingested"
+        Next           = "Extract"
       }
 
-      # Placeholder end state: becomes "Extract" in the next step.
-      Ingested = { Type = "Succeed" }
+      # Read the diagram with Claude and write the extracted IR (one model call plus at most
+      # one correction round, so allow up to the Lambda's 15 minutes).
+      Extract = {
+        Type     = "Task"
+        Resource = "arn:${data.aws_partition.current.partition}:states:::lambda:invoke"
+        Parameters = {
+          FunctionName = aws_lambda_function.extraction.arn
+          Payload = {
+            "job_id.$"        = "$.job_id"
+            "execution_arn.$" = "$.execution_arn"
+          }
+        }
+        ResultSelector = { "result.$" = "$.Payload" }
+        ResultPath     = "$.extraction"
+        TimeoutSeconds = 930
+        Retry          = local.lambda_retry
+        Catch          = [{ ErrorEquals = ["States.ALL"], ResultPath = "$.error", Next = "ExtractFailed" }]
+        Next           = "ExtractOutcome"
+      }
+
+      ExtractOutcome = {
+        Type = "Choice"
+        Choices = [
+          { Variable = "$.extraction.result.status", StringEquals = "EXTRACTED", Next = "Extracted" },
+        ]
+        Default = "ExtractionRejected" # FAILED: the Lambda already recorded the reason on the job
+      }
+
+      # Placeholder end state: becomes "ReviewIR" (email + wait for the engineer) next.
+      Extracted = { Type = "Succeed" }
+
+      ExtractionRejected = {
+        Type  = "Fail"
+        Error = "ExtractionRejected"
+        Cause = "No usable architecture could be extracted; see the job's failure field."
+      }
 
       # Duplicate event, or an upload with no matching job: nothing to do.
       Ignored = { Type = "Succeed" }
@@ -100,6 +134,12 @@ locals {
       EvidenceFailed = {
         Type       = "Pass"
         Result     = { stage = "evidence", code = "evidence_not_recorded" }
+        ResultPath = "$.failed"
+        Next       = "MarkFailed"
+      }
+      ExtractFailed = {
+        Type       = "Pass"
+        Result     = { stage = "extraction", code = "internal_error" }
         ResultPath = "$.failed"
         Next       = "MarkFailed"
       }
@@ -174,6 +214,8 @@ data "aws_iam_policy_document" "workflow" {
       "${aws_lambda_function.ingest.arn}:*",
       aws_lambda_function.evidence.arn,
       "${aws_lambda_function.evidence.arn}:*",
+      aws_lambda_function.extraction.arn,
+      "${aws_lambda_function.extraction.arn}:*",
     ]
   }
 
