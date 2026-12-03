@@ -50,7 +50,7 @@ Serverless, containers and edge/data services come in later phases. The IR schem
 | D6 | **Email via SNS** for both human checkpoints | Already in the reference architecture. Can switch to SES for HTML emails without changing the workflow. |
 | D7 | Architecture IR is a **versioned JSON Schema contract** (`src/ir/schema.json`) | A single contract between extraction, review, agents and tools. |
 | D8 | Python **3.12** for all engine code | Strands and AgentCore require 3.10+. |
-| D9 | **Claude Sonnet 5** (`us.anthropic.claude-sonnet-5`) for extraction and all agents, set per stage in config | The best model the org's SCP allows in this account (see Q7). The model ID is configurable so we can move to Claude Opus 5.5 if the SCP is relaxed. |
+| D9 | **Claude Sonnet 5** for extraction and all agents, set per stage in config. Called through the **Anthropic Messages API on Amazon Bedrock** (`bedrock-mantle` endpoint, model `anthropic.claude-sonnet-5`) with the Anthropic Python SDK (`AnthropicBedrockMantle`) | The best model the org's SCP allows in this account (see Q7). The Messages API gives adaptive thinking, effort and prompt caching directly, with typed errors. The model ID is configurable so we can move to Claude Opus 5.5 if the SCP is relaxed. |
 | D10 | Knowledge Base vector store: **Amazon S3 Vectors** | Pay-per-use, with no idle minimum cost. OpenSearch Serverless is documented as the alternative for the RSA. |
 | D11 | OPA library starts from the **starter policy set** (§17 Q5) | No organisation-specific baseline yet. The library is extensible per client. |
 | D12 | **Default naming and tagging convention** (§16), defined as data in `config/naming.yaml` | No organisation standard yet. Names are generated deterministically by the Assembly tool, never chosen by the LLM. Replacing the standard means editing one file. |
@@ -64,7 +64,7 @@ The table below maps each box in the reference diagram to what we build.
 | Diagram box | Implementation | Code location |
 |---|---|---|
 | API Layer | API Gateway (REST) + Lambda handlers | `src/api/`, `infra/api.tf` |
-| Storage & Extraction | S3 artifacts bucket; ingest Lambda (file checks, PDF rendering, normalisation); extraction Lambda (Bedrock Converse, multimodal); Bedrock Guardrail | `src/ingest/`, `src/extraction/`, `infra/storage.tf`, `infra/ingest.tf` |
+| Storage & Extraction | S3 artifacts bucket; ingest Lambda (file checks, PDF rendering, normalisation); extraction Lambda (Claude on Bedrock, multimodal); Bedrock Guardrail | `src/ingest/`, `src/extraction/`, `infra/storage.tf`, `infra/ingest.tf`, `infra/extraction.tf` |
 | Architecture IR | JSON Schema + semantic validator | `src/ir/` |
 | Bedrock AgentCore | One AgentCore Runtime with the orchestrator and 4 agents (Strands) | `src/agents/`, `infra/agentcore.tf` |
 | Terraform Generation tools (7) | Deterministic Python tools called by the Generation agent | `src/tools/` |
@@ -76,7 +76,7 @@ The table below maps each box in the reference diagram to what we build.
 | SNS | `review-and-approval` topic, with email subscriptions | `infra/notifications.tf` |
 | S3 (Object Lock) | Evidence bucket (governance mode in the PoC), written only by the evidence recorder (§13.1) | `infra/storage.tf`, `src/evidence/` |
 | OPA Policy Library | Rego plus human-readable metadata, shared by the Standards agent and CodeBuild | `policies/` |
-| Bedrock Guardrails | Prompt-attack filter on text extracted from diagrams | `infra/guardrails.tf` |
+| Bedrock Guardrails | Prompt-attack filter on text extracted from diagrams | `infra/extraction.tf` |
 
 ---
 
@@ -105,7 +105,7 @@ stateDiagram-v2
 |---|---|---|---|
 | **Ingest & Preprocess** | Lambda | Claims the job (see below). Reads the exact uploaded object version. Checks size (≤ 10 MB) and the real type from magic bytes (PNG, JPEG or PDF; the file name is ignored). Computes SHA-256. Renders PDF page 1 with PDFium, or decodes the image with Pillow (only the detected format, decompression-bomb limit 50 MP). Writes a fresh RGB PNG, longest side ≤ 1568 px (configurable) and ≤ 3.75 MB (Bedrock's per-image limit). A file that fails a check marks the job `FAILED` with a reason code. | `input/normalized.png`, `input/ingest.json` (hashes, type, size, page count, dimensions) |
 | **Record intake evidence** | Lambda | Seals the original diagram, the normalised PNG and a request snapshot in the evidence bucket, verified by SHA-256 (§13.1). Failure marks the job `FAILED` (stage `evidence`). | evidence bucket: `input/…`, `intake/job.json`, `manifest/01-intake.json` |
-| **Diagram Extraction** | Lambda | Calls Bedrock Converse with the image. The IR schema is a strict tool definition, with `tool_choice: auto` and an explicit instruction to call it. We don't force the tool choice because newer Claude models (e.g. Opus 5.5, Sonnet 5.5) reject it, and the code should keep working after a model upgrade. Runs every extracted text field through `ApplyGuardrail`. Validates against the schema and semantic rules. Retries once with the validation errors. | `ir/extracted.json` |
+| **Diagram Extraction** | Lambda | Sends the normalised PNG (exact version, SHA-256 checked) and the deployment parameters to Claude with one tool, `record_architecture`, whose schema is derived from the IR schema (groups, resources, links, questions; `origin` fixed to `diagram`). `tool_choice: auto` plus an explicit instruction to call it: newer Claude models (e.g. Opus 5.5, Sonnet 5.5) reject forced tool choice. The handler sets `ir_version`, `job_id`, `stage`, `source` and `deployment` itself. Validates against the schema and semantic rules and, on errors, sends them back once as a `tool_result` for a corrected call. Then runs every text field through `ApplyGuardrail`. Marks the job `EXTRACTED`. | `ir/extracted.json`, `ir/extraction.json` (model, attempts, token usage, request ids, warnings) |
 | **Review IR** | Lambda + `.waitForTaskToken` | Publishes the review email and stores the task token in DynamoDB. Waits up to 7 days. | (waits) |
 | **Execute Multi-Agent Workflow** | Lambda + `.waitForTaskToken` | Invokes the AgentCore Runtime asynchronously with `{job_id, mode: generate\|repair, attempt, errors?}`. When finished, the agent calls `SendTaskSuccess`. | `analysis/*.json`, `ir/enriched.json`, `terraform/attempt-<n>/` |
 | **Generate (Package) Terraform** | Lambda | **Registry gate.** Independently checks that every `module` block's `source` is an approved registry entry at its pinned version, with no `resource` blocks outside modules. Then writes a manifest of file hashes. | `terraform/attempt-<n>/manifest.json`, `.zip` |
@@ -118,7 +118,9 @@ Job status in DynamoDB moves through: `CREATED → INGESTED → EXTRACTED → AW
 
 **Starting a job and ingest idempotency.** S3 sends `Object Created` events to EventBridge (the artifacts bucket has EventBridge notifications on). The rule starts one execution per event, so duplicate events or a repeated upload can start more than one execution for a job. The Ingest Lambda therefore **claims** the job first: a conditional update that only succeeds while the job is `CREATED` and not yet claimed by another execution (`execution_arn`). A claim by the same execution succeeds again, so Step Functions retries are safe. Executions that lose the claim end as `Ignored`. Only the first upload of a job is processed, and a `FAILED` job is never re-ingested: the user creates a new job. If the Lambda fails unexpectedly, a `MarkFailed` state records `failure: {code: internal_error, message: <error name>, stage: ingest}` on the job, but only if this execution owns it.
 
-A job's `failure` field (`{code, message, stage}`) and its `ingest` results are returned by `GET /jobs/{id}`. Ingest failure codes are `unsupported_file_type`, `file_too_large`, `invalid_image`, `image_too_large`, `invalid_pdf` and `internal_error`.
+A job's `failure` field (`{code, message, stage}`), its `ingest` results and its `extraction` summary are returned by `GET /jobs/{id}`. Ingest failure codes are `unsupported_file_type`, `file_too_large`, `invalid_image`, `image_too_large`, `invalid_pdf` and `internal_error`. Extraction failure codes are `extraction_invalid` (still invalid after the correction round), `model_refused`, `extraction_truncated` (output hit the token limit), `model_request_rejected`, `prompt_attack_detected` (the message names the fields) and `internal_error`.
+
+**Extraction details.** The tool is *not* sent with `strict: true`: Bedrock compiles strict schemas into a grammar and rejects this one as too large (tested on 2026-12-03, also with a flattened variant), so validation in code plus one correction round enforces the schema instead. The call uses adaptive thinking, effort `high` (configurable), streaming, and prompt caching, so the correction round re-reads the cached prompt and image. Extraction is idempotent: if a Step Functions retry finds the job already `EXTRACTED` by the same execution, it returns the stored result without calling the model again. Throttling and timeouts raise, and the workflow records `internal_error`.
 
 ### Why the agent call is asynchronous
 
@@ -229,7 +231,7 @@ Security-policy concerns, such as `0.0.0.0/0` ingress or unencrypted storage, ar
 
 ## 8. Agents (AgentCore Runtime, Strands)
 
-**Model:** Claude Sonnet 5 via the `us.anthropic.claude-sonnet-5` inference profile (D9). It is set per stage in config (`A2I_EXTRACTION_MODEL_ID`, `A2I_AGENT_MODEL_ID`) rather than hard-coded. Code avoids features that differ between model generations: it doesn't force `tool_choice`, doesn't prefill the assistant turn, and uses adaptive thinking with an explicit effort level. Each agent gets a small system prompt, a narrow tool set and a JSON output contract (enforced with structured output plus schema validation).
+**Model:** Claude Sonnet 5 through the Anthropic Messages API on Bedrock (D9). It is set per stage in config (Terraform `extraction_model_id`, later an agent model setting) rather than hard-coded. Code avoids features that differ between model generations: it doesn't force `tool_choice`, doesn't prefill the assistant turn, and uses adaptive thinking with an explicit effort level. Each agent gets a small system prompt, a narrow tool set and a JSON output contract (enforced with structured output plus schema validation).
 
 ### 8.1 Central AI Orchestrator
 
@@ -405,7 +407,7 @@ infra/                 Terraform for the engine itself (+ bootstrap/ for the sta
 src/
   api/                 API Lambda handlers
   ingest/              Ingest Lambda: file checks, PDF rendering, normalised PNG
-  extraction/          Bedrock extraction Lambda
+  extraction/          Extraction Lambda: Claude on Bedrock, IR tool schema, prompts, guardrail screening
   ir/                  schema.json, validate.py, examples/
   agents/              Strands orchestrator + 4 agents (AgentCore entrypoint)
   tools/               7 deterministic generation tools + Jinja2 templates

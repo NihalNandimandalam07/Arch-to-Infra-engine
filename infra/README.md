@@ -11,8 +11,9 @@ The main Terraform stack for the engine's own AWS resources. State lives in the 
 | `jobs.tf` | DynamoDB `<prefix>-jobs` table (on-demand, engine KMS key, point-in-time recovery, deletion protection) |
 | `api.tf` | Intake API: REST API `<prefix>-api` (stage `v1`, IAM auth, access logs, throttling), Lambda `<prefix>-api-fn` and its role, and the account-wide API Gateway logging role |
 | `ingest.tf` | Ingest Lambda `<prefix>-ingest-fn` (2 GB, 120 s) and its role: reads uploaded diagrams, writes `normalized.png` and `ingest.json`, updates jobs |
-| `workflow.tf` | Step Functions `<prefix>-job-workflow` (Prepare → Ingest → RecordIntakeEvidence → outcome; failures recorded on the job with their stage), its role and log group, and the EventBridge rule that starts it when `jobs/*/input/diagram.*` is uploaded |
+| `workflow.tf` | Step Functions `<prefix>-job-workflow` (Prepare → Ingest → RecordIntakeEvidence → Extract → outcome; failures recorded on the job with their stage), its role and log group, and the EventBridge rule that starts it when `jobs/*/input/diagram.*` is uploaded |
 | `evidence.tf` | Evidence recorder Lambda `<prefix>-record-evidence-fn` and its role: the only principal allowed to write to the evidence bucket (policy in `storage.tf`) |
+| `extraction.tf` | Extraction Lambda `<prefix>-extract-fn` (1 GB, 15 min) and its role: calls Claude through the Anthropic Messages API on Bedrock (`bedrock-mantle:CreateInference`), writes `ir/extracted.json` and `ir/extraction.json`; Bedrock Guardrail `<prefix>-diagram-text-guardrail` (prompt-attack filter) and a pinned version of it |
 | `modules/secure_bucket/` | Internal module: versioned, SSE-KMS, public access blocked, ACLs off, TLS only, wrong-key uploads denied, optional Object Lock, optional EventBridge notifications, optional extra policy statements |
 
 Later phases add `agentcore.tf` and others here.
@@ -28,6 +29,7 @@ terraform init -backend-config=backend.hcl
 ../scripts/build_lambda.sh api                       # Lambda packages must exist before plan
 ../scripts/build_lambda.sh ingest
 ../scripts/build_lambda.sh evidence
+../scripts/build_lambda.sh extraction
 terraform plan -out=tfplan
 terraform apply tfplan
 ```
@@ -38,4 +40,6 @@ terraform apply tfplan
 - **Destroying the evidence bucket requires emptying it first,** which Object Lock blocks until retention has passed (or until a governance bypass is used).
 - **The jobs table has deletion protection on.** Turn it off (`deletion_protection_enabled = false`, apply) before a deliberate teardown.
 - **API Gateway logging role is account-wide.** If the account already has one configured (`aws apigateway get-account`), set `manage_apigw_logging_role = false`. Destroying this stack doesn't unset the account setting.
+- **Extraction model and effort** are the variables `extraction_model_id` (default `anthropic.claude-sonnet-5`) and `extraction_effort` (default `high`). The model must be allowed by the organisation's SCP. The Bedrock permission is on the account's projects (`arn:aws:bedrock-mantle:<region>:<account>:project/*`); this endpoint has no per-model IAM resource.
+- **The guardrail is used by version.** Changing its configuration replaces `aws_bedrock_guardrail_version` and updates the Lambda's `GUARDRAIL_VERSION` in the same apply.
 - **Only the evidence recorder can write to the evidence bucket**, administrators included (`DenyWritesExceptEvidenceRecorder`). Locked objects can still be deleted in GOVERNANCE mode with `--bypass-governance-retention`, for sandbox clean-up.
