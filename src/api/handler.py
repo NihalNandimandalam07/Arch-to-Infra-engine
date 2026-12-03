@@ -209,6 +209,7 @@ _PUBLIC_FIELDS = (
     "ingest",  # set by the Ingest step: sha256, detected type, size, normalized image
     "failure",  # set when a job fails: {code, message, stage}
     "evidence",  # per checkpoint: {manifest_key, manifest_version_id, files, recorded_at}
+    "extraction",  # set by Extract: IR location and hash, model, counts, token usage
 )
 
 
