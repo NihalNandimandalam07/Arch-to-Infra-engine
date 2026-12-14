@@ -265,3 +265,86 @@ def test_job_that_is_not_ingested_is_rejected(aws):
 def test_missing_job_is_rejected(aws):
     with pytest.raises(ValueError, match="not found"):
         run()
+
+
+# --- review checkpoint ----------------------------------------------------------------------
+
+
+def reviewed_job(s3, decision="accepted") -> dict:
+    """An INGESTED-then-reviewed job: extracted IR, review record and (if accepted) reviewed IR."""
+    job = ingested_job(s3)
+    files = {}
+    names = ["extracted", "review"] + (["reviewed"] if decision == "accepted" else [])
+    for name in names:
+        body = json.dumps({"file": name}).encode()
+        key = f"jobs/{JOB}/ir/{name}.json"
+        version = s3.put_object(Bucket=ARTIFACTS, Key=key, Body=body)["VersionId"]
+        files[name] = (key, version, hashlib.sha256(body).hexdigest())
+    review = {
+        "decision": decision,
+        "reviewed_by": "arn:aws:sts::123456789012:assumed-role/engineer/bob",
+        "reviewed_at": "2026-12-14T10:00:00Z",
+        "record_key": files["review"][0],
+        "record_version_id": files["review"][1],
+        "record_sha256": files["review"][2],
+    }
+    if decision == "accepted":
+        review |= dict(
+            zip(("ir_key", "ir_version_id", "ir_sha256"), files["reviewed"], strict=True)
+        )
+    else:
+        review["reason"] = "wrong diagram"
+    status = "REVIEWED" if decision == "accepted" else "REJECTED"
+    extraction = dict(
+        zip(("ir_key", "ir_version_id", "ir_sha256"), files["extracted"], strict=True)
+    )
+    table().update_item(
+        Key={"job_id": JOB},
+        UpdateExpression="SET #s = :s, extraction = :e, review = :r",
+        ExpressionAttributeNames={"#s": "status"},
+        ExpressionAttributeValues={":s": status, ":e": extraction, ":r": review},
+    )
+    return {**job, "status": status, "extraction": extraction, "review": review, "files": files}
+
+
+def test_records_review_evidence_for_an_accepted_review(aws):
+    job = reviewed_job(aws)
+    out = run(checkpoint="review")
+
+    assert out["manifest_key"] == f"jobs/{JOB}/manifest/02-review.json"
+    assert out["files"] == 4  # extracted IR, review record, reviewed IR, job snapshot
+    for key, _, sha in job["files"].values():
+        assert hashlib.sha256(evidence_get(aws, key)).hexdigest() == sha
+    snapshot = json.loads(evidence_get(aws, f"jobs/{JOB}/review/job.json"))
+    assert snapshot["review"]["decision"] == "accepted"
+    assert snapshot["status"] == "REVIEWED"
+    stored = table().get_item(Key={"job_id": JOB})["Item"]
+    assert set(stored["evidence"]) == {"review"}
+    # idempotent
+    assert run(checkpoint="review")["manifest_version_id"] == out["manifest_version_id"]
+
+
+def test_records_review_evidence_for_a_rejection(aws):
+    job = reviewed_job(aws, decision="rejected")
+    out = run(checkpoint="review")
+    assert out["files"] == 3  # no reviewed IR
+    assert "reviewed" not in job["files"]
+
+
+def test_review_evidence_needs_a_completed_review(aws):
+    ingested_job(aws, status="AWAITING_REVIEW")
+    with pytest.raises(ValueError, match="no completed review"):
+        run(checkpoint="review")
+
+
+def test_review_evidence_rejects_a_changed_reviewed_ir(aws):
+    job = reviewed_job(aws)
+    key, _, _ = job["files"]["reviewed"]
+    newer = aws.put_object(Bucket=ARTIFACTS, Key=key, Body=b"edited later")["VersionId"]
+    table().update_item(
+        Key={"job_id": JOB},
+        UpdateExpression="SET review.ir_version_id = :v",
+        ExpressionAttributeValues={":v": newer},
+    )
+    with pytest.raises(EvidenceMismatch):
+        run(checkpoint="review")

@@ -130,7 +130,25 @@ def _intake_plan(job: dict[str, Any]) -> tuple[list[CopySpec], list[DocumentSpec
     return copies, documents
 
 
-PLANS = {"intake": _intake_plan}
+def _review_plan(job: dict[str, Any]) -> tuple[list[CopySpec], list[DocumentSpec]]:
+    """What the engineer was shown, what they decided, and (if accepted) the IR they approved."""
+    review, extraction = job.get("review"), job.get("extraction")
+    if job.get("status") not in ("REVIEWED", "REJECTED") or not review or not extraction:
+        raise ValueError(f"job {job['job_id']} has no completed review to record")
+    copies = [
+        CopySpec(extraction["ir_key"], extraction["ir_version_id"], extraction["ir_sha256"]),
+        CopySpec(review["record_key"], review["record_version_id"], review["record_sha256"]),
+    ]
+    if review.get("ir_key"):  # accepted: the reviewed IR
+        copies.append(CopySpec(review["ir_key"], review["ir_version_id"], review["ir_sha256"]))
+    snapshot = {
+        k: _plain(job[k]) for k in ("job_id", "status", "review_request", "review") if k in job
+    }
+    documents = [DocumentSpec(f"jobs/{job['job_id']}/review/job.json", _canonical_json(snapshot))]
+    return copies, documents
+
+
+PLANS = {"intake": _intake_plan, "review": _review_plan}
 
 
 # --- recording ------------------------------------------------------------------------------
