@@ -73,7 +73,8 @@ The table below maps each box in the reference diagram to what we build.
 | Step Functions | Standard workflow | `infra/workflow.tf`, `infra/workflow.asl.json` |
 | Validate Terraform | CodeBuild project (plan, OPA/conftest, tflint, checkov) | `src/validation/buildspec.yml` |
 | DynamoDB | `jobs` table | `infra/jobs.tf` |
-| SNS | `review-and-approval` topic, with email subscriptions | `infra/notifications.tf` |
+| Review IR | Review Lambda (email, task token, applying the review) and the review API routes | `src/review/`, `src/api/`, `infra/review.tf` |
+| SNS | `review-and-approval` topic (KMS-encrypted), with email subscriptions from `notification_emails` | `infra/notifications.tf` |
 | S3 (Object Lock) | Evidence bucket (governance mode in the PoC), written only by the evidence recorder (§13.1) | `infra/storage.tf`, `src/evidence/` |
 | OPA Policy Library | Rego plus human-readable metadata, shared by the Standards agent and CodeBuild | `policies/` |
 | Bedrock Guardrails | Prompt-attack filter on text extracted from diagrams | `infra/extraction.tf` |
@@ -106,7 +107,7 @@ stateDiagram-v2
 | **Ingest & Preprocess** | Lambda | Claims the job (see below). Reads the exact uploaded object version. Checks size (≤ 10 MB) and the real type from magic bytes (PNG, JPEG or PDF; the file name is ignored). Computes SHA-256. Renders PDF page 1 with PDFium, or decodes the image with Pillow (only the detected format, decompression-bomb limit 50 MP). Writes a fresh RGB PNG, longest side ≤ 1568 px (configurable) and ≤ 3.75 MB (Bedrock's per-image limit). A file that fails a check marks the job `FAILED` with a reason code. | `input/normalized.png`, `input/ingest.json` (hashes, type, size, page count, dimensions) |
 | **Record intake evidence** | Lambda | Seals the original diagram, the normalised PNG and a request snapshot in the evidence bucket, verified by SHA-256 (§13.1). Failure marks the job `FAILED` (stage `evidence`). | evidence bucket: `input/…`, `intake/job.json`, `manifest/01-intake.json` |
 | **Diagram Extraction** | Lambda | Sends the normalised PNG (exact version, SHA-256 checked) and the deployment parameters to Claude with one tool, `record_architecture`, whose schema is derived from the IR schema (groups, resources, links, questions; `origin` fixed to `diagram`). `tool_choice: auto` plus an explicit instruction to call it: newer Claude models (e.g. Opus 5.5, Sonnet 5.5) reject forced tool choice. The handler sets `ir_version`, `job_id`, `stage`, `source` and `deployment` itself. Validates against the schema and semantic rules and, on errors, sends them back once as a `tool_result` for a corrected call. Then runs every text field through `ApplyGuardrail`. Marks the job `EXTRACTED`. | `ir/extracted.json`, `ir/extraction.json` (model, attempts, token usage, request ids, warnings) |
-| **Review IR** | Lambda + `.waitForTaskToken` | Publishes the review email and stores the task token in DynamoDB. Waits up to 7 days. | (waits) |
+| **Review IR** | Lambda + `.waitForTaskToken`, then Lambda | `ReviewIR` stores the task token on the job, marks it `AWAITING_REVIEW` and publishes the review email (§6.1). It waits up to `review_timeout_days` (7). `POST /jobs/{id}/review` resumes it; `CompleteReview` then sets the job `REVIEWED` or `REJECTED`, and `RecordReviewEvidence` seals the review (§13.1). On timeout, `MarkReviewTimedOut` sets `REJECTED` with reason `review_timeout`. | `ir/reviewed.json` (accepted), `ir/review.json` (the decision record) |
 | **Execute Multi-Agent Workflow** | Lambda + `.waitForTaskToken` | Invokes the AgentCore Runtime asynchronously with `{job_id, mode: generate\|repair, attempt, errors?}`. When finished, the agent calls `SendTaskSuccess`. | `analysis/*.json`, `ir/enriched.json`, `terraform/attempt-<n>/` |
 | **Generate (Package) Terraform** | Lambda | **Registry gate.** Independently checks that every `module` block's `source` is an approved registry entry at its pinned version, with no `resource` blocks outside modules. Then writes a manifest of file hashes. | `terraform/attempt-<n>/manifest.json`, `.zip` |
 | **Validate Terraform** | CodeBuild `.sync` | Runs `init`, `fmt -check`, `validate`, `plan -out`, `show -json`, then `conftest` (OPA) on the plan JSON, then `tflint` and `checkov`. | `validation/attempt-<n>/report.json`, `plan.json`, `plan.txt` |
@@ -114,13 +115,21 @@ stateDiagram-v2
 | **Human Approval** | Lambda + `.waitForTaskToken` | Sends the approval email with a summary and links. | (waits) |
 | **Record Decision** | Lambda | Writes the decision JSON, which includes the SHA-256 of the approved Terraform zip, and updates DynamoDB. Then calls the evidence recorder for the `decision` checkpoint (§13.1). | `approval/decision.json` |
 
-Job status in DynamoDB moves through: `CREATED → INGESTED → EXTRACTED → AWAITING_REVIEW → GENERATING → VALIDATING → AWAITING_APPROVAL → APPROVED | REJECTED | NEEDS_ATTENTION | FAILED`.
+Job status in DynamoDB moves through: `CREATED → INGESTED → EXTRACTED → AWAITING_REVIEW → REVIEWED → GENERATING → VALIDATING → AWAITING_APPROVAL → APPROVED | REJECTED | NEEDS_ATTENTION | FAILED`. Until the agents are built, the workflow ends at `REVIEWED`.
 
 **Starting a job and ingest idempotency.** S3 sends `Object Created` events to EventBridge (the artifacts bucket has EventBridge notifications on). The rule starts one execution per event, so duplicate events or a repeated upload can start more than one execution for a job. The Ingest Lambda therefore **claims** the job first: a conditional update that only succeeds while the job is `CREATED` and not yet claimed by another execution (`execution_arn`). A claim by the same execution succeeds again, so Step Functions retries are safe. Executions that lose the claim end as `Ignored`. Only the first upload of a job is processed, and a `FAILED` job is never re-ingested: the user creates a new job. If the Lambda fails unexpectedly, a `MarkFailed` state records `failure: {code: internal_error, message: <error name>, stage: ingest}` on the job, but only if this execution owns it.
 
 A job's `failure` field (`{code, message, stage}`), its `ingest` results and its `extraction` summary are returned by `GET /jobs/{id}`. Ingest failure codes are `unsupported_file_type`, `file_too_large`, `invalid_image`, `image_too_large`, `invalid_pdf` and `internal_error`. Extraction failure codes are `extraction_invalid` (still invalid after the correction round), `model_refused`, `extraction_truncated` (output hit the token limit), `model_request_rejected`, `prompt_attack_detected` (the message names the fields) and `internal_error`.
 
-**Extraction details.** The tool is *not* sent with `strict: true`: Bedrock compiles strict schemas into a grammar and rejects this one as too large (tested on 2026-12-03, also with a flattened variant), so validation in code plus one correction round enforces the schema instead. The call uses adaptive thinking, effort `high` (configurable), streaming, and prompt caching, so the correction round re-reads the cached prompt and image. Extraction is idempotent: if a Step Functions retry finds the job already `EXTRACTED` by the same execution, it returns the stored result without calling the model again. Throttling and timeouts raise, and the workflow records `internal_error`.
+**Extraction details.** The tool is *not* sent with `strict: true`: Bedrock compiles strict schemas into a grammar and rejects this one as too large (tested on 2026-12-03, also with a flattened variant), so validation in code plus one correction round enforces the schema instead. The call uses adaptive thinking, effort `high` (configurable), streaming, and prompt caching, so the correction round re-reads the cached prompt and image. Extraction is idempotent: if a Step Functions retry finds the job already `EXTRACTED` by the same execution, it returns the stored result without calling the model again. Throttling and timeouts raise, and the workflow records `internal_error`. Each attempt's validation error codes are kept in `ir/extraction.json` (`attempt_log[].error_codes`), so a correction round can be explained afterwards.
+
+**Review details.** The review is applied by the server, not trusted from the reviewer (`src/api/review.py`):
+- `ir_version`, `job_id`, `source` and `deployment` can't change (a different deployment is a new job); `stage` becomes `reviewed`; `review.reviewed_by` is the caller's IAM identity from the request signature.
+- A group, resource or link that is new or differs from the extraction (ignoring origin and confidence) becomes origin `engineer` with confidence 1.0. Unchanged items keep the extraction's origin and confidence, so model output can't be relabelled as the engineer's.
+- Questions from the extraction can't be removed or change severity. Answers can be written into the IR or passed separately (`answers`); every answered question records `answered_by`.
+- The result must pass the validator at stage `reviewed`: no `unknown` items, every blocking question answered, required parents present.
+
+Exactly one review counts. The API first **claims** the job (a conditional write of `review_submission`, only while it is `AWAITING_REVIEW` with the stored token), then writes `ir/reviewed.json` and `ir/review.json`, then calls `SendTaskSuccess`. A failure after the claim releases it, so the reviewer can retry; a closed task (timed out) returns `409 review_closed`. `SendTaskSuccess` has no IAM resource type, so the API role holds it on `*`: the secret task token, never returned by the API, is what authorises a resume. Separation of duties (requester ≠ reviewer) is not enforced in the PoC.
 
 ### Why the agent call is asynchronous
 
@@ -135,8 +144,8 @@ An agent run (4 agents plus tool calls) can take longer than Lambda's 15-minute 
 | `POST /jobs` | IAM (SigV4) | Body: `{filename, deployment: {...}}`. `deployment` is validated against the IR schema's `deployment` definition, and `filename` must end in `.png`, `.jpg`/`.jpeg` or `.pdf`. Creates the job (`CREATED`, requester = caller's IAM ARN) and returns `201 {job_id, status, upload: {url, fields, key, max_bytes, expires_in}}`: a **presigned S3 POST**, valid for 15 min. |
 | *(S3 upload)* | presigned | The client sends a multipart form POST to `upload.url` with every `upload.fields` entry plus `file`. The diagram lands at `jobs/<job_id>/input/diagram.<ext>`. An S3 → EventBridge rule (`a2i-diagram-uploaded-rule`, key pattern `jobs/*/input/diagram.*`) then starts the state machine. |
 | `GET /jobs/{id}` | IAM | Status, timestamps, deployment, attempt count and artifact links. `404` if the job doesn't exist. |
-| `GET /jobs/{id}/ir` | IAM | Extracted IR, open questions and a presigned link to the diagram. |
-| `POST /jobs/{id}/review` | IAM | Body: `{decision: accept\|reject, ir, answers, reviewer}`. Validates the IR against the schema and checks blocking questions are answered. Stores `ir/reviewed.json` and resumes the workflow. |
+| `GET /jobs/{id}/ir` | IAM | `?stage=extracted` (default) or `reviewed`. Returns the exact recorded IR version (SHA-256 checked), its open questions, the review request, and a 15-minute presigned link to the normalised diagram. `409 ir_not_available` if that stage doesn't exist yet. |
+| `POST /jobs/{id}/review` | IAM | Body: `{decision: accept\|reject, ir (accept), answers?: {question_id: text}, notes?, reason (reject)}`, up to 1 MB. The reviewer is the caller's IAM identity. Builds and validates the reviewed IR (see *Review details* in §4), stores `ir/reviewed.json` and `ir/review.json`, and resumes the workflow: `202`. `400 invalid_review` / `invalid_ir` list every problem; `409 not_awaiting_review`, `review_in_progress`, `review_closed`. |
 | `GET /approvals/{token}` | one-time token | Shows the approval confirmation page with the summary and an Approve/Reject form. |
 | `POST /approvals/{token}` | one-time token | Records the decision and resumes the workflow. |
 
@@ -149,9 +158,9 @@ The diagram goes straight to S3 rather than through the API, because API Gateway
 
 Uploads send no encryption headers, so the bucket's default SSE-KMS (the engine key) applies. The upload is signed by the API Lambda's role, which may only write `jobs/*/input/diagram.*`. The extension in the key is only a hint: Ingest still checks the magic bytes (§4).
 
-**Errors** are JSON `{error, message, details?}`: `400 invalid_json`, `400 invalid_request` (with one `{path, message}` per problem), `413 body_too_large` (over 64 KB), `404 not_found`, `500 internal_error` (details only in the logs). Throttling: 10 req/s, burst 20.
+**Errors** are JSON `{error, message, details?}`: `400 invalid_json`, `400 invalid_request` (with one `{path, message}` per problem), `413 body_too_large` (over 64 KB; 1 MB for a review), `404 not_found`, `500 internal_error` (details only in the logs). Throttling: 10 req/s, burst 20.
 
-A small CLI (`scripts/a2i.py`) wraps these calls, e.g. `a2i submit diagram.png --env dev`, `a2i review <job_id>`, `a2i status <job_id>`.
+A small CLI (`scripts/a2i.py`, run with `uv run`) wraps these calls with SigV4 signing: `submit <file> --env dev --prefix shop --owner team [--wait]`, `status`, `wait`, `ir <job> -o ir.json --diagram d.png`, `review <job> --accept --ir ir.json --answer q_id="..."` and `review <job> --reject --reason "..."`. The API URL comes from `A2I_API_URL`.
 
 ---
 
@@ -165,11 +174,14 @@ Both emails are published to one SNS topic. Each recipient confirms their subscr
 - **Body:**
   - resource and link counts
   - low-confidence items (< 0.7)
-  - the list of blocking and advisory questions
-  - presigned links (valid 24 h) to the diagram and `ir/extracted.json`
-  - the exact CLI command to submit the review
-- **Resume:** `POST /jobs/{id}/review` calls `SendTaskSuccess` with the reviewed IR's S3 key.
-- **Timeout:** after 7 days the job becomes `REJECTED` (reason `review_timeout`).
+  - the list of blocking and advisory questions, unrecognised items and validator warnings
+  - the review deadline
+  - the exact CLI commands to fetch the IR and diagram and to accept or reject
+- **No links in the email.** The original design had 24-hour presigned links. They were dropped: a URL presigned by a Lambda role stops working when the role's session ends (well before 24 h), and a link in an email works for whoever holds it. Reviewers fetch the IR and the diagram with their own AWS identity (`a2i.py ir`).
+- **Diagram text is untrusted.** Labels and questions come from the model; they are flattened to one line, shortened, and the email says to treat them as data.
+- **Resume:** `POST /jobs/{id}/review` calls `SendTaskSuccess` with the task token stored on the job.
+- **Timeout:** after `review_timeout_days` (7) the job becomes `REJECTED` (reason `review_timeout`).
+- **Who can publish:** the topic policy denies `sns:Publish` to every principal except the review Lambda's role, so nobody else can send a genuine-looking review request.
 
 ### 6.2 Final approval email
 
@@ -373,7 +385,7 @@ The bucket's default retention locks each object the moment it is written. No pe
 | Checkpoint | Workflow state | Evidence recorded |
 |---|---|---|
 | `intake` | `RecordIntakeEvidence`, after Ingest & Preprocess | `jobs/<id>/input/diagram.<ext>` (the exact uploaded version), `jobs/<id>/input/normalized.png`, and `jobs/<id>/intake/job.json`: a snapshot of the request (requester, time, filename, deployment parameters) and the ingest results |
-| `review` | after Review IR is submitted | `ir/extracted.json`, `ir/reviewed.json`, the reviewer's answers and identity |
+| `review` | `RecordReviewEvidence`, after `CompleteReview` | `ir/extracted.json` (what the engineer was shown), `ir/review.json` (decision, reviewer identity and time, answers, changes, warnings or the rejection reason), `ir/reviewed.json` (if accepted), and `review/job.json` (the job's review request and review) |
 | `validation` | after Validate Terraform passes | `plan.json`, `plan.txt`, normalized validation report, OPA/checkov/tflint raw outputs |
 | `decision` | Record Decision | Terraform zip and its file-hash manifest, `analysis/*.json`, `approval/decision.json` |
 
@@ -395,7 +407,7 @@ For failed jobs (`REJECTED`, `NEEDS_ATTENTION`), the last validation report and 
 
 **When it is built:**
 - `intake`: built with Ingest (the recorder, the single-writer policy and the workflow state);
-- `review`: with the review flow (Milestone 1);
+- `review`: built with the review flow (Milestone 1);
 - `validation`, `decision` and `closure`: with the approval flow (Week 5). Each adds a plan to `PLANS` in the recorder and a workflow state; the mechanism doesn't change.
 
 ---
@@ -412,7 +424,8 @@ src/
   agents/              Strands orchestrator + 4 agents (AgentCore entrypoint)
   tools/               7 deterministic generation tools + Jinja2 templates
   validation/          CodeBuild buildspec + report normalizer
-  notifications/       Email rendering, approval page
+  review/              Review Lambda: review email, task token, applying the submitted review
+  notifications/       Approval page (later)
   evidence/            Evidence recorder Lambda (verified checkpoint copies + manifests)
 modules/               Approved modules (each with module.json)
 policies/              OPA/Rego + metadata + checkov config
