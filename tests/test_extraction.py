@@ -301,11 +301,18 @@ def test_invalid_first_answer_is_corrected(aws, guardrail, monkeypatch):
     assert feedback["tool_use_id"] == "toolu_1"
     assert "/resources/3/parent" in feedback["content"]
 
+    # The details file says which rules the first answer broke.
+    log = json.loads(get(f"jobs/{JOB}/ir/extraction.json"))["attempt_log"]
+    assert log[0]["error_codes"] == ["unknown_reference"]
+    assert log[1]["errors"] == 0 and log[1]["error_codes"] == []
+
 
 def test_missing_tool_call_gets_one_more_try(aws, guardrail, monkeypatch):
     model = use_model(monkeypatch, result(None, stop="end_turn"), result(tool_input()))
     assert run()["status"] == "EXTRACTED"
     assert "No record_architecture call" in model.calls[1][2]["content"][0]["text"]
+    log = json.loads(get(f"jobs/{JOB}/ir/extraction.json"))["attempt_log"]
+    assert log[0]["error_codes"] == ["no_tool_call"]
 
 
 def test_still_invalid_after_correction_fails_the_job(aws, guardrail, monkeypatch):

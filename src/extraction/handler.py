@@ -348,7 +348,14 @@ def _extract(job: dict[str, Any]) -> dict[str, Any]:
 
         if res.tool_input is None:
             errors = [f"No {TOOL_NAME} call was made. Call the tool with the complete result."]
-            attempts_log.append({"attempt": attempt, "stop_reason": res.stop_reason, "errors": 1})
+            attempts_log.append(
+                {
+                    "attempt": attempt,
+                    "stop_reason": res.stop_reason,
+                    "errors": 1,
+                    "error_codes": ["no_tool_call"],
+                }
+            )
             messages += [
                 {"role": "assistant", "content": res.content},
                 {"role": "user", "content": [{"type": "text", "text": retry_text(errors)}]},
@@ -358,7 +365,13 @@ def _extract(job: dict[str, Any]) -> dict[str, Any]:
         ir = _assemble(job, res.tool_input, extracted_at)
         errors_found, warnings = _split(validate_ir(ir))
         attempts_log.append(
-            {"attempt": attempt, "stop_reason": res.stop_reason, "errors": len(errors_found)}
+            {
+                "attempt": attempt,
+                "stop_reason": res.stop_reason,
+                "errors": len(errors_found),
+                # which rules failed, so a correction round can be explained afterwards
+                "error_codes": sorted({e.code for e in errors_found}),
+            }
         )
         if not errors_found:
             break
