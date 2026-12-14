@@ -57,10 +57,14 @@ data "aws_iam_policy_document" "extraction_fn" {
     resources = ["${module.artifacts_bucket.arn}/jobs/*/input/normalized.png"]
   }
 
+  # Only its own outputs: the reviewed IR and review record belong to the review step.
   statement {
-    sid       = "WriteIR"
-    actions   = ["s3:PutObject"]
-    resources = ["${module.artifacts_bucket.arn}/jobs/*/ir/*"]
+    sid     = "WriteIR"
+    actions = ["s3:PutObject"]
+    resources = [
+      "${module.artifacts_bucket.arn}/jobs/*/ir/extracted.json",
+      "${module.artifacts_bucket.arn}/jobs/*/ir/extraction.json",
+    ]
   }
 
   statement {

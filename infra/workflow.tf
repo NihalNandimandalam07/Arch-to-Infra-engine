@@ -1,6 +1,6 @@
 # Job workflow (DESIGN.md §4): Step Functions, started by an EventBridge rule when a diagram is
-# uploaded. Contains Ingest, the intake evidence checkpoint and Extract; Review IR and later
-# states are added next.
+# uploaded. Contains Ingest, the intake evidence checkpoint, Extract and Review IR (email, wait
+# for the engineer, review evidence checkpoint). The agent and approval states are added later.
 
 locals {
   workflow_name = "${var.name_prefix}-job-workflow"
@@ -101,13 +101,126 @@ locals {
       ExtractOutcome = {
         Type = "Choice"
         Choices = [
-          { Variable = "$.extraction.result.status", StringEquals = "EXTRACTED", Next = "Extracted" },
+          { Variable = "$.extraction.result.status", StringEquals = "EXTRACTED", Next = "ReviewIR" },
         ]
         Default = "ExtractionRejected" # FAILED: the Lambda already recorded the reason on the job
       }
 
-      # Placeholder end state: becomes "ReviewIR" (email + wait for the engineer) next.
-      Extracted = { Type = "Succeed" }
+      # Email the reviewers and wait (up to review_timeout_days) for POST /jobs/{id}/review,
+      # which resumes this task with SendTaskSuccess using the token stored on the job.
+      ReviewIR = {
+        Type     = "Task"
+        Resource = "arn:${data.aws_partition.current.partition}:states:::lambda:invoke.waitForTaskToken"
+        Parameters = {
+          FunctionName = aws_lambda_function.review.arn
+          Payload = {
+            action            = "request"
+            "job_id.$"        = "$.job_id"
+            "execution_arn.$" = "$.execution_arn"
+            "task_token.$"    = "$$.Task.Token"
+          }
+        }
+        ResultPath     = "$.review_decision"
+        TimeoutSeconds = var.review_timeout_days * 86400
+        Retry          = local.lambda_retry
+        Catch = [
+          { ErrorEquals = ["States.Timeout"], ResultPath = "$.error", Next = "MarkReviewTimedOut" },
+          { ErrorEquals = ["States.ALL"], ResultPath = "$.error", Next = "ReviewFailed" },
+        ]
+        Next = "CompleteReview"
+      }
+
+      # Apply the submitted review to the job: REVIEWED (accepted) or REJECTED.
+      CompleteReview = {
+        Type     = "Task"
+        Resource = "arn:${data.aws_partition.current.partition}:states:::lambda:invoke"
+        Parameters = {
+          FunctionName = aws_lambda_function.review.arn
+          Payload = {
+            action            = "complete"
+            "job_id.$"        = "$.job_id"
+            "execution_arn.$" = "$.execution_arn"
+          }
+        }
+        ResultSelector = { "result.$" = "$.Payload" }
+        ResultPath     = "$.review"
+        TimeoutSeconds = 60
+        Retry          = local.lambda_retry
+        Catch          = [{ ErrorEquals = ["States.ALL"], ResultPath = "$.error", Next = "ReviewFailed" }]
+        Next           = "RecordReviewEvidence"
+      }
+
+      # Seal what the engineer was shown, their decision and (if accepted) the reviewed IR.
+      RecordReviewEvidence = {
+        Type     = "Task"
+        Resource = "arn:${data.aws_partition.current.partition}:states:::lambda:invoke"
+        Parameters = {
+          FunctionName = aws_lambda_function.evidence.arn
+          Payload = {
+            "job_id.$"        = "$.job_id"
+            "execution_arn.$" = "$.execution_arn"
+            checkpoint        = "review"
+          }
+        }
+        ResultSelector = { "result.$" = "$.Payload" }
+        ResultPath     = "$.review_evidence"
+        TimeoutSeconds = 90
+        Retry          = local.lambda_retry
+        Catch          = [{ ErrorEquals = ["States.ALL"], ResultPath = "$.error", Next = "EvidenceFailed" }]
+        Next           = "ReviewOutcome"
+      }
+
+      ReviewOutcome = {
+        Type = "Choice"
+        Choices = [
+          { Variable = "$.review.result.status", StringEquals = "REVIEWED", Next = "Reviewed" },
+        ]
+        Default = "ReviewRejected"
+      }
+
+      # Placeholder end state: becomes the multi-agent generation step (Weeks 3-4).
+      Reviewed = { Type = "Succeed" }
+
+      ReviewRejected = {
+        Type  = "Fail"
+        Error = "ReviewRejected"
+        Cause = "The engineer rejected the extracted architecture; see the job's review field."
+      }
+
+      # Nobody reviewed in time: the job is rejected with reason review_timeout. The condition
+      # keeps this from overwriting a job another path has already moved on.
+      MarkReviewTimedOut = {
+        Type     = "Task"
+        Resource = "arn:${data.aws_partition.current.partition}:states:::dynamodb:updateItem"
+        Parameters = {
+          TableName                = aws_dynamodb_table.jobs.name
+          Key                      = { job_id = { "S.$" = "$.job_id" } }
+          UpdateExpression         = "SET #s = :rejected, review = :review, updated_at = :now REMOVE review_task_token"
+          ConditionExpression      = "execution_arn = :me AND #s = :awaiting"
+          ExpressionAttributeNames = { "#s" = "status" }
+          ExpressionAttributeValues = {
+            ":rejected" = { S = "REJECTED" }
+            ":awaiting" = { S = "AWAITING_REVIEW" }
+            ":me"       = { "S.$" = "$.execution_arn" }
+            ":now"      = { "S.$" = "$$.State.EnteredTime" }
+            ":review" = {
+              M = {
+                decision    = { S = "timed_out" }
+                reason      = { S = "review_timeout" }
+                reviewed_at = { "S.$" = "$$.State.EnteredTime" }
+              }
+            }
+          }
+        }
+        Catch = [{ ErrorEquals = ["States.ALL"], ResultPath = "$.mark_error", Next = "ReviewTimedOut" }]
+        Next  = "ReviewTimedOut"
+      }
+
+      ReviewTimedOut = {
+        Type  = "Fail"
+        Error = "ReviewTimedOut"
+        Cause = "No review was submitted before the review window closed."
+      }
 
       ExtractionRejected = {
         Type  = "Fail"
@@ -140,6 +253,12 @@ locals {
       ExtractFailed = {
         Type       = "Pass"
         Result     = { stage = "extraction", code = "internal_error" }
+        ResultPath = "$.failed"
+        Next       = "MarkFailed"
+      }
+      ReviewFailed = {
+        Type       = "Pass"
+        Result     = { stage = "review", code = "internal_error" }
         ResultPath = "$.failed"
         Next       = "MarkFailed"
       }
@@ -216,9 +335,12 @@ data "aws_iam_policy_document" "workflow" {
       "${aws_lambda_function.evidence.arn}:*",
       aws_lambda_function.extraction.arn,
       "${aws_lambda_function.extraction.arn}:*",
+      aws_lambda_function.review.arn,
+      "${aws_lambda_function.review.arn}:*",
     ]
   }
 
+  # MarkFailed and MarkReviewTimedOut.
   statement {
     sid       = "MarkJobsFailed"
     actions   = ["dynamodb:UpdateItem"]

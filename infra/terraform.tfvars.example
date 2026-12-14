@@ -1,6 +1,10 @@
 # Copy to terraform.tfvars (gitignored) and fill in.
 allowed_account_ids = ["123456789012"]
 
+# Who is emailed when a review (and later an approval) is needed. Each address must confirm
+# the subscription email from AWS.
+notification_emails = ["engineer@example.com"]
+
 # Optional overrides
 # region                    = "us-east-1"
 # name_prefix               = "a2i"
@@ -10,3 +14,4 @@ allowed_account_ids = ["123456789012"]
 # log_retention_days        = 30
 # manage_apigw_logging_role = true             # false if the account already has an API Gateway logging role
 # tags                      = { Owner = "platform-team" }
+# review_timeout_days       = 7                # then the job is rejected (review_timeout)

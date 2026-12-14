@@ -103,3 +103,25 @@ variable "extraction_effort" {
     error_message = "extraction_effort must be low, medium, high, xhigh or max."
   }
 }
+
+variable "notification_emails" {
+  description = "Email addresses subscribed to review (and later approval) notifications. Each must confirm the subscription from the email AWS sends. Keep real addresses in terraform.tfvars (gitignored)."
+  type        = list(string)
+  default     = []
+
+  validation {
+    condition     = alltrue([for e in var.notification_emails : can(regex("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$", e))])
+    error_message = "notification_emails must be email addresses."
+  }
+}
+
+variable "review_timeout_days" {
+  description = "Days an extracted IR waits for an engineer's review before the job is rejected (review_timeout)."
+  type        = number
+  default     = 7
+
+  validation {
+    condition     = var.review_timeout_days >= 1 && var.review_timeout_days <= 30 && floor(var.review_timeout_days) == var.review_timeout_days
+    error_message = "review_timeout_days must be a whole number from 1 to 30."
+  }
+}

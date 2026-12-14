@@ -62,3 +62,18 @@ output "diagram_guardrail" {
   description = "Bedrock Guardrail (id and version) that screens diagram text for prompt attacks."
   value       = "${aws_bedrock_guardrail.diagram_text.guardrail_id}:${aws_bedrock_guardrail_version.diagram_text.version}"
 }
+
+output "review_function_name" {
+  description = "Name of the Review IR Lambda (review email, task token, applying the review)."
+  value       = aws_lambda_function.review.function_name
+}
+
+output "notifications_topic_arn" {
+  description = "SNS topic for review (and later approval) emails."
+  value       = aws_sns_topic.notifications.arn
+}
+
+output "notification_subscriptions" {
+  description = "Email subscriptions; each stays 'pending confirmation' until its owner confirms."
+  value       = { for email, s in aws_sns_topic_subscription.email : email => s.arn }
+}

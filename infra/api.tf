@@ -1,4 +1,5 @@
-# Intake API (DESIGN.md §5): API Gateway REST with IAM auth -> one Lambda (src/api/handler.py).
+# Engine API (DESIGN.md §5): API Gateway REST with IAM auth -> one Lambda (src/api/handler.py).
+# Routes: POST /jobs, GET /jobs/{id}, GET /jobs/{id}/ir, POST /jobs/{id}/review.
 # Build the package first: scripts/build_lambda.sh api
 
 locals {
@@ -40,7 +41,7 @@ resource "aws_iam_role" "api_fn" {
 data "aws_iam_policy_document" "api_fn" {
   statement {
     sid       = "JobsTable"
-    actions   = ["dynamodb:PutItem", "dynamodb:GetItem"]
+    actions   = ["dynamodb:PutItem", "dynamodb:GetItem", "dynamodb:UpdateItem"]
     resources = [aws_dynamodb_table.jobs.arn]
   }
 
@@ -49,6 +50,36 @@ data "aws_iam_policy_document" "api_fn" {
     sid       = "UploadDiagrams"
     actions   = ["s3:PutObject"]
     resources = ["${module.artifacts_bucket.arn}/jobs/*/input/diagram.*"]
+  }
+
+  # GET /jobs/{id}/ir returns the IR and a short-lived link to the normalised diagram.
+  statement {
+    sid     = "ReadIRAndDiagram"
+    actions = ["s3:GetObject", "s3:GetObjectVersion"]
+    resources = [
+      "${module.artifacts_bucket.arn}/jobs/*/ir/extracted.json",
+      "${module.artifacts_bucket.arn}/jobs/*/ir/reviewed.json",
+      "${module.artifacts_bucket.arn}/jobs/*/input/normalized.png",
+    ]
+  }
+
+  # POST /jobs/{id}/review writes the reviewed IR and the review record. (Presigned uploads
+  # can't reach these keys: the upload policy pins the exact diagram key.)
+  statement {
+    sid     = "WriteReview"
+    actions = ["s3:PutObject"]
+    resources = [
+      "${module.artifacts_bucket.arn}/jobs/*/ir/reviewed.json",
+      "${module.artifacts_bucket.arn}/jobs/*/ir/review.json",
+    ]
+  }
+
+  # Resumes the workflow waiting in ReviewIR. SendTaskSuccess has no resource type, so it can
+  # only be granted on "*": the secret task token, stored on the job, is what authorises it.
+  statement {
+    sid       = "ResumeWorkflow"
+    actions   = ["states:SendTaskSuccess"]
+    resources = ["*"]
   }
 
   statement {
@@ -86,15 +117,15 @@ resource "aws_cloudwatch_log_group" "api_fn" {
 
 resource "aws_lambda_function" "api" {
   function_name    = local.api_fn_name
-  description      = "Intake API: POST /jobs, GET /jobs/{id}"
+  description      = "Engine API: jobs, IR and review"
   role             = aws_iam_role.api_fn.arn
   runtime          = "python3.12"
   architectures    = ["arm64"]
   handler          = "api.handler.lambda_handler"
   filename         = data.archive_file.api.output_path
   source_code_hash = data.archive_file.api.output_base64sha256
-  memory_size      = 256
-  timeout          = 10
+  memory_size      = 512 # validating a reviewed IR
+  timeout          = 25  # API Gateway gives up at 29 s
 
   environment {
     variables = {
@@ -136,11 +167,25 @@ resource "aws_api_gateway_resource" "job" {
   path_part   = "{id}"
 }
 
+resource "aws_api_gateway_resource" "job_ir" {
+  rest_api_id = aws_api_gateway_rest_api.this.id
+  parent_id   = aws_api_gateway_resource.job.id
+  path_part   = "ir"
+}
+
+resource "aws_api_gateway_resource" "job_review" {
+  rest_api_id = aws_api_gateway_rest_api.this.id
+  parent_id   = aws_api_gateway_resource.job.id
+  path_part   = "review"
+}
+
 locals {
   # Every route is IAM-authenticated and proxied to the same Lambda.
   api_routes = {
-    create_job = { resource_id = aws_api_gateway_resource.jobs.id, method = "POST" }
-    get_job    = { resource_id = aws_api_gateway_resource.job.id, method = "GET" }
+    create_job    = { resource_id = aws_api_gateway_resource.jobs.id, method = "POST" }
+    get_job       = { resource_id = aws_api_gateway_resource.job.id, method = "GET" }
+    get_ir        = { resource_id = aws_api_gateway_resource.job_ir.id, method = "GET" }
+    submit_review = { resource_id = aws_api_gateway_resource.job_review.id, method = "POST" }
   }
 }
 
@@ -180,6 +225,8 @@ resource "aws_api_gateway_deployment" "this" {
     routes = sha1(jsonencode([
       aws_api_gateway_resource.jobs.id,
       aws_api_gateway_resource.job.id,
+      aws_api_gateway_resource.job_ir.id,
+      aws_api_gateway_resource.job_review.id,
       [for k, m in aws_api_gateway_method.route : [m.id, m.authorization]],
       [for k, i in aws_api_gateway_integration.route : [i.id, i.uri]],
     ]))
