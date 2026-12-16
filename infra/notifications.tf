@@ -54,9 +54,19 @@ data "aws_iam_policy_document" "notifications_topic" {
   }
 
   statement {
-    sid       = "DenyInsecureTransport"
-    effect    = "Deny"
-    actions   = ["sns:*"]
+    sid    = "DenyInsecureTransport"
+    effect = "Deny"
+    # Topic policies reject "sns:*" ("action out of service scope"), so the topic actions are listed.
+    actions = [
+      "sns:GetTopicAttributes",
+      "sns:SetTopicAttributes",
+      "sns:AddPermission",
+      "sns:RemovePermission",
+      "sns:DeleteTopic",
+      "sns:Subscribe",
+      "sns:ListSubscriptionsByTopic",
+      "sns:Publish",
+    ]
     resources = [aws_sns_topic.notifications.arn]
 
     principals {
