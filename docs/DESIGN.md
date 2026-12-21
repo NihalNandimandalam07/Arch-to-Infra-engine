@@ -467,7 +467,7 @@ This default applies until an organisation standard is supplied (D12). It is def
 |---|---|---|
 | `prefix` | `deployment.name_prefix`: 2–12 chars, no leading, trailing or double hyphens | `shop` |
 | `env` | `deployment.environment` | `dev` |
-| `component` | The IR resource `id`, with type words removed and `_` turned into `-`. Omitted when only one of that type exists. | `alb_web` → `web` |
+| `component` | The IR resource `id`, with type words removed and `_` turned into `-`. Omitted when nothing is left (`igw` → `shop-dev-igw`). It depends on the id alone, never on how many resources of the type exist, so adding a second one later never renames the first. | `alb_web` → `web` |
 | `type` | Fixed code: `vpc` `snet` `igw` `nat` `rt` `alb` `tg` `ec2` `asg` `lt` `rds` `sg` `role` `kms` `log` `alarm` | `alb` |
 
 Examples from `src/ir/examples/three_tier_web.json`:
