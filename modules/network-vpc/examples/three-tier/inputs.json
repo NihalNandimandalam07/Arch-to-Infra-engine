@@ -1,0 +1,36 @@
+{
+  "vpc": {"name": "shop-dev-main-vpc", "cidr": "10.0.0.0/16", "ir_resource_id": "vpc_main"},
+  "internet_gateway": {"name": "shop-dev-igw", "ir_resource_id": "igw"},
+  "subnets": {
+    "subnet_public_a": {"name": "shop-dev-public-a-snet", "cidr": "10.0.0.0/24", "availability_zone": "us-east-1a", "tier": "public", "route_table": "public", "ir_resource_id": "subnet_public_a"},
+    "subnet_public_b": {"name": "shop-dev-public-b-snet", "cidr": "10.0.1.0/24", "availability_zone": "us-east-1b", "tier": "public", "route_table": "public", "ir_resource_id": "subnet_public_b"},
+    "subnet_app_a": {"name": "shop-dev-app-a-snet", "cidr": "10.0.10.0/24", "availability_zone": "us-east-1a", "tier": "private_app", "route_table": "app_a", "ir_resource_id": "subnet_app_a"},
+    "subnet_app_b": {"name": "shop-dev-app-b-snet", "cidr": "10.0.11.0/24", "availability_zone": "us-east-1b", "tier": "private_app", "route_table": "app_b", "ir_resource_id": "subnet_app_b"},
+    "subnet_data_a": {"name": "shop-dev-data-a-snet", "cidr": "10.0.20.0/24", "availability_zone": "us-east-1a", "tier": "private_data", "route_table": "data", "ir_resource_id": "subnet_data_a"},
+    "subnet_data_b": {"name": "shop-dev-data-b-snet", "cidr": "10.0.21.0/24", "availability_zone": "us-east-1b", "tier": "private_data", "route_table": "data", "ir_resource_id": "subnet_data_b"}
+  },
+  "nat_gateways": {
+    "nat_a": {"name": "shop-dev-a-nat", "subnet": "subnet_public_a", "ir_resource_id": "nat_a"},
+    "nat_b": {"name": "shop-dev-b-nat", "subnet": "subnet_public_b", "ir_resource_id": "nat_b"}
+  },
+  "route_tables": {
+    "public": {"name": "shop-dev-public-rt"},
+    "app_a": {"name": "shop-dev-app-a-rt", "nat_gateway": "nat_a"},
+    "app_b": {"name": "shop-dev-app-b-rt", "nat_gateway": "nat_b"},
+    "data": {"name": "shop-dev-data-rt"}
+  },
+  "flow_logs": {
+    "log_group_name": "/shop/dev/main-vpc-flow",
+    "role_name": "shop-dev-main-vpc-flow-role",
+    "kms_key_arn": "arn:aws:kms:us-east-1:123456789012:key/replaced-by-main-tf"
+  },
+  "tags": {
+    "Application": "shop",
+    "Environment": "dev",
+    "Owner": "platform-team",
+    "CostCenter": "1234",
+    "ManagedBy": "terraform",
+    "GeneratedBy": "arch-to-infra-engine",
+    "A2IJobId": "example"
+  }
+}

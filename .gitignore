@@ -26,3 +26,6 @@ infra/bootstrap/backend.tf
 
 # Lambda build output (scripts/build_lambda.sh)
 build/
+
+# Approved modules are reusable: the root configuration that calls them pins provider versions
+modules/**/.terraform.lock.hcl

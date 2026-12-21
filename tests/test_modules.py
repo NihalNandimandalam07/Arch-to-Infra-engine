@@ -1,0 +1,126 @@
+"""Contract checks for approved modules (DESIGN.md §10): module.json agrees with the Terraform.
+
+The generation tools validate module inputs against module.json, so it must describe exactly the
+variables and outputs the module has. Terraform behaviour itself is tested by each module's
+`terraform test` (modules/<name>/tests/).
+"""
+
+import json
+import re
+from pathlib import Path
+
+import pytest
+from jsonschema import Draft202012Validator
+
+from ir import SCHEMA_PATH
+
+MODULES_DIR = Path(__file__).resolve().parents[1] / "modules"
+MODULES = sorted(p.parent for p in MODULES_DIR.glob("*/module.json"))
+_SCHEMA = json.loads(SCHEMA_PATH.read_text())
+IR_TYPES = set(_SCHEMA["$defs"]["resource"]["properties"]["type"]["enum"])
+SEMVER = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$")
+
+
+def blocks(module: Path, kind: str) -> dict[str, str]:
+    """Top-level `variable`/`output` blocks of a module: name -> block text."""
+    found = {}
+    for tf in module.glob("*.tf"):
+        text = tf.read_text()
+        for m in re.finditer(rf'^{kind} "([a-z0-9_]+)" \{{\n(.*?)^\}}', text, re.M | re.S):
+            found[m.group(1)] = m.group(2)
+    return found
+
+
+def contract(module: Path) -> dict:
+    return json.loads((module / "module.json").read_text())
+
+
+def test_there_are_modules():
+    assert MODULES, "no modules/*/module.json found"
+
+
+@pytest.mark.parametrize("module", MODULES, ids=lambda p: p.name)
+def test_module_metadata(module):
+    c = contract(module)
+    assert c["name"] == module.name
+    assert SEMVER.match(c["version"])
+    assert c["ir_types"] and set(c["ir_types"]) <= IR_TYPES
+    assert c["secure_defaults"]
+    for f in ("main.tf", "variables.tf", "outputs.tf", "versions.tf", "README.md"):
+        assert (module / f).is_file(), f"{module.name} is missing {f}"
+    assert list((module / "examples").glob("*/main.tf")), f"{module.name} has no example"
+
+
+@pytest.mark.parametrize("module", MODULES, ids=lambda p: p.name)
+def test_inputs_match_variables(module):
+    schema = contract(module)["inputs"]
+    Draft202012Validator.check_schema(schema)
+    variables = blocks(module, "variable")
+    assert set(schema["properties"]) == set(variables)
+    # A variable without a default is required, and the other way round.
+    has_default = re.compile(r"^  default\s*=", re.M)
+    required = {name for name, body in variables.items() if not has_default.search(body)}
+    assert set(schema["required"]) == required
+
+
+@pytest.mark.parametrize("module", MODULES, ids=lambda p: p.name)
+def test_outputs_match(module):
+    assert set(contract(module)["outputs"]) == set(blocks(module, "output"))
+
+
+@pytest.mark.parametrize("module", MODULES, ids=lambda p: p.name)
+def test_example_inputs_follow_the_contract(module):
+    validator = Draft202012Validator(contract(module)["inputs"])
+    for inputs in module.glob("examples/*/inputs.json"):
+        errors = [e.message for e in validator.iter_errors(json.loads(inputs.read_text()))]
+        assert errors == [], f"{inputs}: {errors}"
+
+
+# ---- network-vpc: the contract refuses what the module refuses ---------------------------------
+
+NETWORK = MODULES_DIR / "network-vpc"
+
+
+@pytest.fixture
+def network_inputs() -> dict:
+    return json.loads((NETWORK / "examples/three-tier/inputs.json").read_text())
+
+
+@pytest.mark.parametrize(
+    ("path", "value"),
+    [
+        (("vpc", "name"), "Shop_VPC"),
+        (("vpc", "cidr"), "10.0.0.0/8"),
+        (("subnets", "subnet_app_a", "tier"), "dmz"),
+        (("subnets", "subnet_app_a", "name"), "shop-dev-app-a-subnet"),
+        (("flow_logs", "retention_days"), 30),
+        (("flow_logs", "kms_key_arn"), "alias/shop-dev-logs"),
+        (("tags", "Name"), "x"),
+        (("tags", "ManagedBy"), "me"),
+    ],
+)
+def test_network_contract_refuses(network_inputs, path, value):
+    target = network_inputs
+    for key in path[:-1]:
+        target = target[key]
+    target[path[-1]] = value
+    assert list(Draft202012Validator(contract(NETWORK)["inputs"]).iter_errors(network_inputs))
+
+
+def test_network_contract_requires_cost_center(network_inputs):
+    del network_inputs["tags"]["CostCenter"]
+    assert list(Draft202012Validator(contract(NETWORK)["inputs"]).iter_errors(network_inputs))
+
+
+def test_network_example_names_follow_the_convention(network_inputs):
+    from tools.naming import load
+
+    naming = load()
+    names = [("vpc", network_inputs["vpc"]["name"])]
+    names += [("subnet", s["name"]) for s in network_inputs["subnets"].values()]
+    names += [("nat_gateway", n["name"]) for n in network_inputs["nat_gateways"].values()]
+    names += [("route_table", r["name"]) for r in network_inputs["route_tables"].values()]
+    names += [("internet_gateway", network_inputs["internet_gateway"]["name"])]
+    names += [("iam_role", network_inputs["flow_logs"]["role_name"])]
+    for ir_type, name in names:
+        assert naming.check_name(ir_type, name) == [], (ir_type, name)

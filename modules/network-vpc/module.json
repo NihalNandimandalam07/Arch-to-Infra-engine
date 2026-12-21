@@ -1,0 +1,139 @@
+{
+  "name": "network-vpc",
+  "version": "1.0.0",
+  "description": "VPC with tiered subnets, internet gateway, NAT gateways, route tables, a locked-down default security group and encrypted flow logs.",
+  "ir_types": ["vpc", "subnet", "internet_gateway", "nat_gateway"],
+  "terraform": {
+    "required_version": ">= 1.10",
+    "providers": {"aws": ">= 6.0, < 7.0"}
+  },
+  "secure_defaults": [
+    "Flow logs are always on (all traffic) to a KMS-encrypted CloudWatch log group kept at least 90 days (365 by default).",
+    "The flow-log role can be assumed only by VPC Flow Logs in this account and can write only to its own log group.",
+    "The default security group has no rules, so nothing can use it by accident.",
+    "Subnets never assign public IPs automatically, including public subnets.",
+    "Only route tables of public subnets route to the internet gateway; private route tables reach the internet only through a NAT gateway, and data-tier tables have no internet route.",
+    "Names must follow config/naming.yaml and every resource carries the mandatory tags plus its own Name and A2IResourceId."
+  ],
+  "inputs": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["vpc", "subnets", "route_tables", "flow_logs", "tags"],
+    "properties": {
+      "vpc": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "cidr", "ir_resource_id"],
+        "properties": {
+          "name": {"$ref": "#/$defs/name_vpc"},
+          "cidr": {"$ref": "#/$defs/cidr_vpc"},
+          "ir_resource_id": {"$ref": "#/$defs/ir_id"}
+        }
+      },
+      "subnets": {
+        "type": "object",
+        "minProperties": 1,
+        "propertyNames": {"$ref": "#/$defs/ir_id"},
+        "additionalProperties": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["name", "cidr", "availability_zone", "tier", "route_table", "ir_resource_id"],
+          "properties": {
+            "name": {"type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*-snet$", "maxLength": 255},
+            "cidr": {"$ref": "#/$defs/cidr"},
+            "availability_zone": {"type": "string", "pattern": "^[a-z]{2}(-gov)?-[a-z]+-[0-9][a-z]$"},
+            "tier": {"enum": ["public", "private_app", "private_data"]},
+            "route_table": {"type": "string", "minLength": 1},
+            "ir_resource_id": {"$ref": "#/$defs/ir_id"}
+          }
+        }
+      },
+      "internet_gateway": {
+        "oneOf": [
+          {"type": "null"},
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "ir_resource_id"],
+            "properties": {
+              "name": {"type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*-igw$", "maxLength": 255},
+              "ir_resource_id": {"$ref": "#/$defs/ir_id"}
+            }
+          }
+        ],
+        "default": null
+      },
+      "nat_gateways": {
+        "type": "object",
+        "propertyNames": {"$ref": "#/$defs/ir_id"},
+        "additionalProperties": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["name", "subnet", "ir_resource_id"],
+          "properties": {
+            "name": {"type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*-nat$", "maxLength": 255},
+            "subnet": {"$ref": "#/$defs/ir_id"},
+            "ir_resource_id": {"$ref": "#/$defs/ir_id"}
+          }
+        },
+        "default": {}
+      },
+      "route_tables": {
+        "type": "object",
+        "minProperties": 1,
+        "additionalProperties": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["name"],
+          "properties": {
+            "name": {"type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*-rt$", "maxLength": 255},
+            "nat_gateway": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/ir_id"}]}
+          }
+        }
+      },
+      "flow_logs": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["log_group_name", "role_name", "kms_key_arn"],
+        "properties": {
+          "log_group_name": {"type": "string", "pattern": "^/[a-z0-9]+(-[a-z0-9]+)*(/[a-z0-9]+(-[a-z0-9]+)*)+$", "maxLength": 512},
+          "role_name": {"type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*-role$", "maxLength": 64},
+          "kms_key_arn": {"type": "string", "pattern": "^arn:aws[a-z-]*:kms:[a-z0-9-]+:[0-9]{12}:key/.+$"},
+          "retention_days": {"enum": [90, 120, 150, 180, 365, 400, 545, 731, 1096, 1827, 2192, 2557, 2922, 3288, 3653], "default": 365},
+          "traffic_type": {"enum": ["ALL", "ACCEPT", "REJECT"], "default": "ALL"}
+        }
+      },
+      "tags": {
+        "type": "object",
+        "required": ["Application", "Environment", "Owner", "CostCenter", "ManagedBy", "GeneratedBy", "A2IJobId"],
+        "propertyNames": {"not": {"enum": ["Name", "A2IResourceId"]}},
+        "properties": {
+          "ManagedBy": {"const": "terraform"},
+          "GeneratedBy": {"const": "arch-to-infra-engine"}
+        },
+        "additionalProperties": {"type": "string", "minLength": 1, "maxLength": 256}
+      }
+    },
+    "$defs": {
+      "ir_id": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,62}$"},
+      "name_vpc": {"type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*-vpc$", "maxLength": 255},
+      "cidr": {"type": "string", "pattern": "^((25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])\\.){3}(25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])/([0-9]|[12][0-9]|3[0-2])$"},
+      "cidr_vpc": {"type": "string", "pattern": "^((25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])\\.){3}(25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])/(1[6-9]|2[0-8])$"}
+    }
+  },
+  "outputs": {
+    "vpc_id": "ID of the VPC.",
+    "vpc_cidr_block": "IPv4 CIDR block of the VPC.",
+    "subnet_ids": "Subnet IDs keyed by IR resource id.",
+    "subnet_ids_by_tier": "Subnet IDs grouped by tier (public, private_app, private_data).",
+    "internet_gateway_id": "ID of the internet gateway, or null.",
+    "nat_gateway_ids": "NAT gateway IDs keyed by IR resource id.",
+    "nat_public_ips": "Public IP of each NAT gateway, keyed by IR resource id.",
+    "route_table_ids": "Route table IDs keyed by route table key.",
+    "default_security_group_id": "ID of the VPC's default security group (no rules).",
+    "flow_log_id": "ID of the VPC flow log.",
+    "flow_log_group_arn": "ARN of the flow log group."
+  },
+  "notes": "Cross-input rules (route table and NAT placement, internet gateway for public subnets) are checked by the module's preconditions and by the Network tool; JSON Schema covers each input on its own."
+}
