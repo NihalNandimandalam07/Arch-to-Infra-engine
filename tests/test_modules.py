@@ -124,3 +124,62 @@ def test_network_example_names_follow_the_convention(network_inputs):
     names += [("iam_role", network_inputs["flow_logs"]["role_name"])]
     for ir_type, name in names:
         assert naming.check_name(ir_type, name) == [], (ir_type, name)
+
+
+# ---- network-alb -------------------------------------------------------------------------------
+
+ALB = MODULES_DIR / "network-alb"
+
+
+@pytest.fixture
+def alb_inputs() -> dict:
+    return json.loads((ALB / "examples/internet-facing/inputs.json").read_text())
+
+
+@pytest.mark.parametrize(
+    ("path", "value"),
+    [
+        (("load_balancer", "name"), "shop-dev-web-lb"),
+        (("load_balancer", "name"), "internal-dev-web-alb"),
+        (("load_balancer", "name"), "shop-prod-customer-portal-web-alb"),  # 33 characters
+        (("load_balancer", "scheme"), "public"),
+        (("load_balancer", "subnet_ids"), ["subnet-0a1b2c3d4e5f60001"]),
+        (("https_listener", "ssl_policy"), "ELBSecurityPolicy-2016-08"),
+        (("https_listener", "certificate_arn"), "arn:aws:iam::123456789012:server-certificate/web"),
+        (("target_groups", "asg_app", "protocol"), "TCP"),
+        (("target_groups", "asg_app", "health_check", "path"), "health"),
+        (("access_logs", "prefix"), "/alb/"),
+        (("tags", "A2IResourceId"), "x"),
+    ],
+)
+def test_alb_contract_refuses(alb_inputs, path, value):
+    target = alb_inputs
+    for key in path[:-1]:
+        target = target[key]
+    target[path[-1]] = value
+    assert list(Draft202012Validator(contract(ALB)["inputs"]).iter_errors(alb_inputs))
+
+
+def test_alb_example_names_are_what_the_assembly_tool_generates(alb_inputs):
+    from tools.naming import load
+
+    naming = load()
+    alb = alb_inputs["load_balancer"]
+    assert naming.name("alb", alb["ir_resource_id"], prefix="shop", env="dev") == alb["name"]
+    # A target group is named after the workload it serves: asg_app -> shop-dev-app-tg.
+    for key, tg in alb_inputs["target_groups"].items():
+        component = naming.component("autoscaling_group", key)
+        generated = naming.name("target_group", key, prefix="shop", env="dev", component=component)
+        assert generated == tg["name"]
+
+
+def test_alb_names_fit_after_hashing():
+    """A long component is shortened with a hash, and the module still accepts the result."""
+    from tools.naming import load
+
+    naming = load()
+    validator = Draft202012Validator(contract(ALB)["inputs"])
+    name_schema = contract(ALB)["inputs"]["properties"]["load_balancer"]["properties"]["name"]
+    name = naming.name("alb", "alb_customer_portal_public_web", prefix="shop", env="prod")
+    assert len(name) <= 32
+    assert not list(validator.evolve(schema=name_schema).iter_errors(name))
