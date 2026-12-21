@@ -1,0 +1,25 @@
+{
+  "keys": {
+    "kms_data": {
+      "alias": "alias/shop-dev-data",
+      "description": "Encrypts the shop dev database, buckets and app server volumes",
+      "ir_resource_id": "kms_data",
+      "service_access": ["autoscaling"]
+    },
+    "kms_logs": {
+      "alias": "alias/shop-dev-logs",
+      "description": "Encrypts the shop dev log groups, including VPC flow logs",
+      "ir_resource_id": "kms_logs",
+      "service_access": ["cloudwatch_logs"]
+    }
+  },
+  "tags": {
+    "Application": "shop",
+    "Environment": "dev",
+    "Owner": "platform-team",
+    "CostCenter": "1234",
+    "ManagedBy": "terraform",
+    "GeneratedBy": "arch-to-infra-engine",
+    "A2IJobId": "example"
+  }
+}

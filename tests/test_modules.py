@@ -258,3 +258,40 @@ def test_sg_example_follows_the_links_and_names(sg_inputs):
     }
     ir = json.loads((MODULES_DIR.parent / "src/ir/examples/three_tier_web.json").read_text())
     assert links == {link["id"] for link in ir["links"]}
+
+
+# ---- security-kms ------------------------------------------------------------------------------
+
+KMS = MODULES_DIR / "security-kms"
+
+
+@pytest.fixture
+def kms_inputs() -> dict:
+    return json.loads((KMS / "examples/three-tier/inputs.json").read_text())
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("alias", "shop-dev-data"),
+        ("alias", "alias/aws-dev-data"),
+        ("alias", "alias/Shop_Data"),
+        ("description", ""),
+        ("description", "   "),
+        ("service_access", ["everyone"]),
+        ("service_access", ["autoscaling", "autoscaling"]),
+        ("rotation_period_in_days", 30),
+        ("deletion_window_in_days", 31),
+    ],
+)
+def test_kms_contract_refuses(kms_inputs, field, value):
+    kms_inputs["keys"]["kms_data"][field] = value
+    assert list(Draft202012Validator(contract(KMS)["inputs"]).iter_errors(kms_inputs))
+
+
+def test_kms_example_aliases_are_what_the_assembly_tool_generates(kms_inputs):
+    from tools.naming import load
+
+    naming = load()
+    for key, value in kms_inputs["keys"].items():
+        assert naming.name("kms_key", key, prefix="shop", env="dev") == value["alias"]

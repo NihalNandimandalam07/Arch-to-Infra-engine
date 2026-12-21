@@ -1,0 +1,68 @@
+{
+  "name": "security-kms",
+  "version": "1.0.0",
+  "description": "Customer-managed KMS keys with automatic rotation, an alias each, and a key policy that delegates to IAM plus only the service access each key needs.",
+  "ir_types": ["kms_key"],
+  "terraform": {
+    "required_version": ">= 1.10",
+    "providers": {"aws": ">= 6.0, < 7.0"}
+  },
+  "secure_defaults": [
+    "Automatic key rotation is always on (yearly by default, at least every 2560 days, at most every 90).",
+    "Keys are symmetric, single-Region and deleted only after a 7 to 30 day waiting period (30 by default).",
+    "The key policy lets the account manage the key through IAM and grants services only what they need: CloudWatch Logs for this workload's log groups, and the Auto Scaling service-linked role for encrypted volumes.",
+    "No key policy statement allows any principal outside the account, and the policy lockout safety check is never bypassed.",
+    "Aliases must follow config/naming.yaml and every key carries the mandatory tags plus its own Name and A2IResourceId."
+  ],
+  "inputs": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["keys", "tags"],
+    "properties": {
+      "keys": {
+        "type": "object",
+        "minProperties": 1,
+        "propertyNames": {"$ref": "#/$defs/ir_id"},
+        "additionalProperties": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["alias", "description", "ir_resource_id"],
+          "properties": {
+            "alias": {"type": "string", "pattern": "^alias/(?!aws)[a-z0-9]+(-[a-z0-9]+)*$", "maxLength": 256},
+            "description": {"type": "string", "minLength": 1, "maxLength": 256, "pattern": "\\S"},
+            "ir_resource_id": {"$ref": "#/$defs/ir_id"},
+            "service_access": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": {"enum": ["cloudwatch_logs", "autoscaling"]},
+              "default": []
+            },
+            "rotation_period_in_days": {"type": "integer", "minimum": 90, "maximum": 2560, "default": 365},
+            "deletion_window_in_days": {"type": "integer", "minimum": 7, "maximum": 30, "default": 30}
+          }
+        }
+      },
+      "tags": {
+        "type": "object",
+        "required": ["Application", "Environment", "Owner", "CostCenter", "ManagedBy", "GeneratedBy", "A2IJobId"],
+        "propertyNames": {"not": {"enum": ["Name", "A2IResourceId"]}},
+        "properties": {
+          "ManagedBy": {"const": "terraform"},
+          "GeneratedBy": {"const": "arch-to-infra-engine"}
+        },
+        "additionalProperties": {"type": "string", "minLength": 1, "maxLength": 256}
+      }
+    },
+    "$defs": {
+      "ir_id": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,62}$"}
+    }
+  },
+  "outputs": {
+    "key_arns": "Key ARNs keyed by IR resource id.",
+    "key_ids": "Key IDs keyed by IR resource id.",
+    "alias_names": "Alias names keyed by IR resource id.",
+    "alias_arns": "Alias ARNs keyed by IR resource id."
+  },
+  "notes": "Unique aliases are checked by the module's validations; JSON Schema covers each input on its own. A key with service_access autoscaling needs the AWSServiceRoleForAutoScaling service-linked role to exist in the account first, because KMS refuses a key policy that names a role that doesn't exist."
+}
