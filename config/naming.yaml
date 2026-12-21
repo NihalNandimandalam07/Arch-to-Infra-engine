@@ -1,0 +1,97 @@
+# Naming and tagging convention for generated (workload) resources: DESIGN.md §16.
+#
+# This file is the single source of truth. Three things read it:
+#   - the Assembly tool (src/tools/naming.py) renders every resource name and the mandatory tags;
+#   - approved modules (modules/*) validate the names they are given against the same rules;
+#   - an OPA policy (later) rejects any plan whose names or tags don't follow it.
+#
+# It is the default until an organisation standard is supplied (DESIGN.md D12). Changing a rule
+# here renames resources on the next generation, so treat edits like a schema change.
+
+version: 1
+
+# {prefix}-{env}-{component}-{type}. Lowercase, hyphens only. The type comes last so resources
+# sort by application, then environment. An empty component is left out with its hyphen:
+# igw -> shop-dev-igw.
+pattern: "{prefix}-{env}-{component}-{type}"
+
+prefix:
+  # deployment.name_prefix; the IR schema enforces the same rule.
+  regex: "^[a-z][a-z0-9]*(-[a-z0-9]+)*$"
+  min_length: 2
+  max_length: 12
+
+environments: [dev, test, prod]
+
+# Component = the IR resource id, split on "_", with the words below removed for that IR type,
+# then joined with "-". It is derived from the id alone (never from how many resources of the
+# type exist), so adding a second resource later never renames the first.
+#   vpc_main -> main, subnet_public_a -> public-a, alb_web -> web, igw -> (empty)
+types:
+  vpc:                  {code: vpc,   strip: [vpc]}
+  subnet:               {code: snet,  strip: [subnet, snet, sn]}
+  internet_gateway:     {code: igw,   strip: [igw, internet, gateway, gw]}
+  nat_gateway:          {code: nat,   strip: [nat, natgw, gateway, gw]}
+  route_table:          {code: rt,    strip: [rt, route, table]}
+  alb:                  {code: alb,   strip: [alb, lb, elb]}
+  target_group:         {code: tg,    strip: [tg, target, group]}
+  ec2_instance:         {code: ec2,   strip: [ec2, instance, vm]}
+  autoscaling_group:    {code: asg,   strip: [asg, autoscaling, auto, scaling, group]}
+  launch_template:      {code: lt,    strip: [lt, launch, template]}
+  rds_instance:         {code: rds,   strip: [rds, db, database, instance]}
+  security_group:       {code: sg,    strip: [sg, security, group]}
+  iam_role:             {code: role,  strip: [iam, role]}
+  kms_key:              {code: kms,   strip: [kms, key, cmk]}
+  cloudwatch_log_group: {code: log,   strip: [cloudwatch, cw, log, logs, group, lg]}
+  cloudwatch_alarm:     {code: alarm, strip: [cloudwatch, cw, alarm]}
+  s3_bucket:            {code: s3,    strip: [s3, bucket]}
+  flow_log:             {code: flow,  strip: [flow, log, logs, fl]}
+
+# Resources whose AWS rules need a different shape. {component} may be empty; it is dropped with
+# its separator.
+exceptions:
+  s3_bucket:
+    pattern: "{prefix}-{env}-{component}-{account_id}-{region}"   # globally unique
+  kms_key:
+    pattern: "alias/{prefix}-{env}-{component}"                   # keys are named by alias only
+  cloudwatch_log_group:
+    pattern: "/{prefix}/{env}/{component}"                        # path-style
+  ec2_instance:
+    name_tag_only: true                                           # instances have no name field
+
+# Maximum name length per type code (AWS limits). When a name is too long, the component is
+# truncated and "-" + the first 4 hex chars of sha256(full untruncated name) is appended to it,
+# e.g. shop-prod-custo-7f3a-alb. Deterministic: the same input always gives the same name.
+max_length:
+  default: 255
+  alb: 32
+  tg: 32
+  role: 64
+  rds: 63
+  s3: 63
+  lt: 128
+  snet: 255
+  log: 512
+hash_length: 4
+
+# Tags the engine sets on every generated resource. Users add more through deployment.tags but
+# can't override these; the IR schema rejects them (and aws:-prefixed keys) in deployment.tags.
+mandatory_tags:
+  Name: "{name}"
+  Application: "{prefix}"
+  Environment: "{env}"
+  Owner: "{owner}"                 # deployment.owner
+  CostCenter: "{cost_center}"      # deployment.tags.CostCenter
+  ManagedBy: terraform
+  GeneratedBy: arch-to-infra-engine
+  A2IJobId: "{job_id}"
+  A2IResourceId: "{resource_id}"   # IR resource id
+
+# The engine's own infrastructure (infra/): prefix a2i, no env, one deployment per account.
+# Documented here for completeness; infra/ sets these names itself.
+engine:
+  prefix: a2i
+  examples:
+    - a2i-artifacts-<account>-<region>
+    - a2i-jobs
+    - a2i-extract-fn

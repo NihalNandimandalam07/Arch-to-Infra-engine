@@ -53,7 +53,7 @@ wheels = [
 name = "arch-to-infra-engine"
 version = "0.1.0"
 source = { virtual = "." }
-default-groups = ["dev", "evidence", "extraction", "ingest"]
+default-groups = ["dev", "evidence", "extraction", "ingest", "tools"]
 dependencies = [
     { name = "jsonschema" },
     { name = "rfc3339-validator" },
@@ -76,6 +76,9 @@ extraction = [
 ingest = [
     { name = "pillow" },
     { name = "pypdfium2" },
+]
+tools = [
+    { name = "pyyaml" },
 ]
 
 [package.metadata]
@@ -100,6 +103,7 @@ ingest = [
     { name = "pillow", specifier = ">=13.0.0" },
     { name = "pypdfium2", specifier = ">=5.15.2" },
 ]
+tools = [{ name = "pyyaml", specifier = ">=6.0" }]
 
 [[package]]
 name = "attrs"
