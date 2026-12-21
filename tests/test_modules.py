@@ -183,3 +183,78 @@ def test_alb_names_fit_after_hashing():
     name = naming.name("alb", "alb_customer_portal_public_web", prefix="shop", env="prod")
     assert len(name) <= 32
     assert not list(validator.evolve(schema=name_schema).iter_errors(name))
+
+
+# ---- security-sg -------------------------------------------------------------------------------
+
+SG = MODULES_DIR / "security-sg"
+
+
+@pytest.fixture
+def sg_inputs() -> dict:
+    return json.loads((SG / "examples/three-tier/inputs.json").read_text())
+
+
+def _sg_errors(inputs: dict) -> list:
+    return list(Draft202012Validator(contract(SG)["inputs"]).iter_errors(inputs))
+
+
+@pytest.mark.parametrize(
+    ("group", "rule"),
+    [
+        ("sg_app", {"port": 22, "from_cidr": "0.0.0.0/0"}),  # internet, not internet_facing
+        ("sg_app", {"port": 443, "from_cidr": "0.0.0.0/0"}),  # same, even on 443
+        ("sg_alb", {"port": 8080, "from_cidr": "0.0.0.0/0"}),  # internet_facing, wrong port
+        ("sg_alb", {"port": 443, "protocol": "udp", "from_cidr": "0.0.0.0/0"}),
+        ("sg_db", {"port": 5432}),  # no peer
+        ("sg_db", {"port": 5432, "from_group": "sg_app", "from_cidr": "10.0.0.0/16"}),  # two
+        ("sg_db", {"port": 5432, "protocol": "-1", "from_group": "sg_app"}),
+        ("sg_db", {"port": 0, "from_group": "sg_app"}),
+        ("sg_db", {"port": 5432, "from_prefix_list": "s3"}),
+    ],
+)
+def test_sg_contract_refuses_ingress(sg_inputs, group, rule):
+    sg_inputs["security_groups"][group]["ingress"].append(rule)
+    assert _sg_errors(sg_inputs)
+
+
+def test_sg_contract_allows_private_ranges_and_internet_on_the_load_balancer(sg_inputs):
+    sg_inputs["security_groups"]["sg_app"]["ingress"].append(
+        {"port": 9090, "from_cidr": "10.0.0.0/16", "description": "Metrics from the VPC"}
+    )
+    assert _sg_errors(sg_inputs) == []  # the example already has 0.0.0.0/0 on 80/443 for sg_alb
+
+
+@pytest.mark.parametrize(
+    ("path", "value"),
+    [
+        (("security_groups", "sg_app", "name"), "sg-dev-app-sg"),
+        (("security_groups", "sg_app", "name"), "shop-dev-app-securitygroup"),
+        (("security_groups", "sg_app", "description"), "App <prod>"),
+        (("tags", "A2ILinkId"), "l_x"),
+    ],
+)
+def test_sg_contract_refuses(sg_inputs, path, value):
+    target = sg_inputs
+    for key in path[:-1]:
+        target = target[key]
+    target[path[-1]] = value
+    assert _sg_errors(sg_inputs)
+
+
+def test_sg_example_follows_the_links_and_names(sg_inputs):
+    """Every link of the three-tier IR has its rules, and names are what the naming tool makes."""
+    from tools.naming import load
+
+    naming = load()
+    groups = sg_inputs["security_groups"]
+    for key, group in groups.items():
+        assert naming.name("security_group", key, prefix="shop", env="dev") == group["name"]
+    links = {
+        r["derived_from_link"]
+        for g in groups.values()
+        for r in g.get("ingress", []) + g.get("egress", [])
+        if "derived_from_link" in r
+    }
+    ir = json.loads((MODULES_DIR.parent / "src/ir/examples/three_tier_web.json").read_text())
+    assert links == {link["id"] for link in ir["links"]}

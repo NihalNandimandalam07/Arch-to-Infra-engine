@@ -1,0 +1,129 @@
+{
+  "name": "security-sg",
+  "version": "1.0.0",
+  "description": "Security groups of a workload with one rule per allowed port and peer, usually inferred from the diagram's links.",
+  "ir_types": ["security_group"],
+  "terraform": {
+    "required_version": ">= 1.10",
+    "providers": {"aws": ">= 6.0, < 7.0"}
+  },
+  "secure_defaults": [
+    "A group allows nothing until a rule says otherwise: the allow-all egress rule AWS adds to new groups is removed.",
+    "Every rule is one TCP or UDP port to or from one peer; there are no all-traffic or all-port rules.",
+    "Ingress from 0.0.0.0/0 is refused, except TCP 80 and 443 on a group marked internet_facing (the internet-facing load balancer).",
+    "Every rule has a description, and rules derived from a diagram link carry its id in the A2ILinkId tag.",
+    "Names must follow config/naming.yaml and every resource carries the mandatory tags plus its own Name and A2IResourceId."
+  ],
+  "inputs": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["vpc_id", "security_groups", "tags"],
+    "properties": {
+      "vpc_id": {"type": "string", "pattern": "^vpc-[0-9a-f]{8,17}$"},
+      "security_groups": {
+        "type": "object",
+        "minProperties": 1,
+        "propertyNames": {"$ref": "#/$defs/ir_id"},
+        "additionalProperties": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["name", "description", "ir_resource_id"],
+          "properties": {
+            "name": {"type": "string", "pattern": "^(?!sg-)[a-z0-9]+(-[a-z0-9]+)*-sg$", "maxLength": 255},
+            "description": {"$ref": "#/$defs/description"},
+            "ir_resource_id": {"$ref": "#/$defs/ir_id"},
+            "internet_facing": {"type": "boolean", "default": false},
+            "ingress": {
+              "type": "array",
+              "default": [],
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["port"],
+                "properties": {
+                  "port": {"$ref": "#/$defs/port"},
+                  "protocol": {"$ref": "#/$defs/protocol"},
+                  "from_group": {"$ref": "#/$defs/ir_id"},
+                  "from_cidr": {"$ref": "#/$defs/cidr"},
+                  "from_prefix_list": {"$ref": "#/$defs/prefix_list"},
+                  "description": {"$ref": "#/$defs/description"},
+                  "derived_from_link": {"$ref": "#/$defs/ir_id"}
+                },
+                "oneOf": [
+                  {"required": ["from_group"]},
+                  {"required": ["from_cidr"]},
+                  {"required": ["from_prefix_list"]}
+                ]
+              }
+            },
+            "egress": {
+              "type": "array",
+              "default": [],
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["port"],
+                "properties": {
+                  "port": {"$ref": "#/$defs/port"},
+                  "protocol": {"$ref": "#/$defs/protocol"},
+                  "to_group": {"$ref": "#/$defs/ir_id"},
+                  "to_cidr": {"$ref": "#/$defs/cidr"},
+                  "to_prefix_list": {"$ref": "#/$defs/prefix_list"},
+                  "description": {"$ref": "#/$defs/description"},
+                  "derived_from_link": {"$ref": "#/$defs/ir_id"}
+                },
+                "oneOf": [
+                  {"required": ["to_group"]},
+                  {"required": ["to_cidr"]},
+                  {"required": ["to_prefix_list"]}
+                ]
+              }
+            }
+          },
+          "if": {"not": {"properties": {"internet_facing": {"const": true}}, "required": ["internet_facing"]}},
+          "then": {
+            "properties": {
+              "ingress": {"items": {"not": {"properties": {"from_cidr": {"pattern": "/0$"}}, "required": ["from_cidr"]}}}
+            }
+          },
+          "else": {
+            "properties": {
+              "ingress": {
+                "items": {
+                  "if": {"properties": {"from_cidr": {"pattern": "/0$"}}, "required": ["from_cidr"]},
+                  "then": {"properties": {"port": {"enum": [80, 443]}, "protocol": {"const": "tcp"}}}
+                }
+              }
+            }
+          }
+        }
+      },
+      "tags": {
+        "type": "object",
+        "required": ["Application", "Environment", "Owner", "CostCenter", "ManagedBy", "GeneratedBy", "A2IJobId"],
+        "propertyNames": {"not": {"enum": ["Name", "A2IResourceId", "A2ILinkId"]}},
+        "properties": {
+          "ManagedBy": {"const": "terraform"},
+          "GeneratedBy": {"const": "arch-to-infra-engine"}
+        },
+        "additionalProperties": {"type": "string", "minLength": 1, "maxLength": 256}
+      }
+    },
+    "$defs": {
+      "ir_id": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,62}$"},
+      "port": {"type": "integer", "minimum": 1, "maximum": 65535},
+      "protocol": {"enum": ["tcp", "udp"], "default": "tcp"},
+      "cidr": {"type": "string", "pattern": "^((25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])\\.){3}(25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])/([0-9]|[12][0-9]|3[0-2])$"},
+      "prefix_list": {"type": "string", "pattern": "^pl-[0-9a-f]{8,17}$"},
+      "description": {"type": "string", "pattern": "^[A-Za-z0-9 ._:/()#,@+=&;{}!$*\\[\\]-]{1,255}$"}
+    }
+  },
+  "outputs": {
+    "security_group_ids": "Security group IDs keyed by IR resource id.",
+    "security_group_arns": "Security group ARNs keyed by IR resource id.",
+    "ingress_rule_ids": "Ingress rule IDs keyed by <group>/<protocol>/<port>/<source>.",
+    "egress_rule_ids": "Egress rule IDs keyed by <group>/<protocol>/<port>/<destination>."
+  },
+  "notes": "Rules that look across inputs (from_group and to_group are keys of security_groups, a CIDR is a network address, no duplicate rules in a group) are checked by the module's validations and by the Security tool; JSON Schema covers each input on its own. The Security tool infers groups and rules from links: alb_web -> asg_app : http/8080 becomes egress 8080 from the load balancer group to the app group and ingress 8080 on the app group from the load balancer group."
+}

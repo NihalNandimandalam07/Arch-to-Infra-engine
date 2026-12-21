@@ -1,0 +1,47 @@
+{
+  "vpc_id": "vpc-0a1b2c3d4e5f60001",
+  "security_groups": {
+    "sg_alb": {
+      "name": "shop-dev-alb-sg",
+      "description": "Web load balancer: HTTPS from the internet, HTTP only to redirect",
+      "ir_resource_id": "sg_alb",
+      "internet_facing": true,
+      "ingress": [
+        {"port": 443, "from_cidr": "0.0.0.0/0", "derived_from_link": "l_users_alb"},
+        {"port": 80, "from_cidr": "0.0.0.0/0", "description": "HTTP from the internet, redirected to HTTPS"}
+      ],
+      "egress": [
+        {"port": 8080, "to_group": "sg_app", "derived_from_link": "l_alb_app"}
+      ]
+    },
+    "sg_app": {
+      "name": "shop-dev-app-sg",
+      "description": "App servers: traffic from the load balancer only",
+      "ir_resource_id": "sg_app",
+      "ingress": [
+        {"port": 8080, "from_group": "sg_alb", "derived_from_link": "l_alb_app"}
+      ],
+      "egress": [
+        {"port": 5432, "to_group": "sg_db", "derived_from_link": "l_app_db"},
+        {"port": 443, "to_cidr": "0.0.0.0/0", "description": "HTTPS to AWS APIs (S3) and updates through NAT", "derived_from_link": "l_app_s3"}
+      ]
+    },
+    "sg_db": {
+      "name": "shop-dev-db-sg",
+      "description": "PostgreSQL: connections from the app servers only",
+      "ir_resource_id": "sg_db",
+      "ingress": [
+        {"port": 5432, "from_group": "sg_app", "derived_from_link": "l_app_db"}
+      ]
+    }
+  },
+  "tags": {
+    "Application": "shop",
+    "Environment": "dev",
+    "Owner": "platform-team",
+    "CostCenter": "1234",
+    "ManagedBy": "terraform",
+    "GeneratedBy": "arch-to-infra-engine",
+    "A2IJobId": "example"
+  }
+}
