@@ -1,0 +1,29 @@
+{
+  "role": {
+    "name": "shop-dev-app-role",
+    "description": "App servers of the shop dev workload: read and write the assets bucket, write app logs",
+    "ir_resource_id": "role_app",
+    "assumed_by": "ec2",
+    "cloudwatch_agent": true
+  },
+  "access": {
+    "s3_buckets": [
+      {"bucket_arn": "arn:aws:s3:::shop-dev-assets-123456789012-us-east-1", "level": "read_write"}
+    ],
+    "kms_keys": [
+      {"key_arn": "arn:aws:kms:us-east-1:123456789012:key/11111111-2222-3333-4444-555555555555", "level": "read_write", "via_services": ["s3"]}
+    ],
+    "log_groups": [
+      {"log_group_arn": "arn:aws:logs:us-east-1:123456789012:log-group:/shop/dev/app"}
+    ]
+  },
+  "tags": {
+    "Application": "shop",
+    "Environment": "dev",
+    "Owner": "platform-team",
+    "CostCenter": "1234",
+    "ManagedBy": "terraform",
+    "GeneratedBy": "arch-to-infra-engine",
+    "A2IJobId": "example"
+  }
+}

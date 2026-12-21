@@ -1,0 +1,118 @@
+{
+  "name": "security-iam-role",
+  "version": "1.0.0",
+  "description": "One IAM role with a narrow trust policy, least-privilege access rendered from the IR's access intents, and an instance profile for EC2.",
+  "ir_types": ["iam_role"],
+  "terraform": {
+    "required_version": ">= 1.10",
+    "providers": {"aws": ">= 6.0, < 7.0"}
+  },
+  "secure_defaults": [
+    "Only one AWS service may assume the role (EC2 or RDS Enhanced Monitoring); the monitoring role is limited to this account.",
+    "Access is rendered from read, write or read_write intents on named buckets, keys and log groups; no statement uses resource '*' or a wildcard action.",
+    "KMS keys can be used only through the listed services (kms:ViaService).",
+    "A bucket prefix limits both reading and listing to that prefix.",
+    "Only three AWS managed policies can be attached: AmazonSSMManagedInstanceCore (Session Manager instead of SSH, on by default for EC2), CloudWatchAgentServerPolicy and AmazonRDSEnhancedMonitoringRole.",
+    "An optional permissions boundary caps everything the role can do.",
+    "Names must follow config/naming.yaml and every resource carries the mandatory tags plus its own Name and A2IResourceId."
+  ],
+  "inputs": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["role", "tags"],
+    "properties": {
+      "role": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "description", "ir_resource_id", "assumed_by"],
+        "properties": {
+          "name": {"type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*-role$", "maxLength": 64},
+          "description": {"type": "string", "minLength": 1, "maxLength": 1000, "pattern": "\\S"},
+          "ir_resource_id": {"$ref": "#/$defs/ir_id"},
+          "assumed_by": {"enum": ["ec2", "rds_monitoring"]},
+          "ssm_access": {"type": "boolean", "default": true},
+          "cloudwatch_agent": {"type": "boolean", "default": false},
+          "max_session_duration": {"type": "integer", "minimum": 3600, "maximum": 43200, "default": 3600}
+        }
+      },
+      "access": {
+        "type": "object",
+        "additionalProperties": false,
+        "default": {},
+        "properties": {
+          "s3_buckets": {
+            "type": "array",
+            "default": [],
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["bucket_arn", "level"],
+              "properties": {
+                "bucket_arn": {"type": "string", "pattern": "^arn:aws[a-z-]*:s3:::[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$"},
+                "level": {"$ref": "#/$defs/level"},
+                "prefix": {"oneOf": [{"type": "null"}, {"type": "string", "pattern": "^[A-Za-z0-9!_.'()-]+(/[A-Za-z0-9!_.'()-]+)*/?$"}]}
+              }
+            }
+          },
+          "kms_keys": {
+            "type": "array",
+            "default": [],
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["key_arn", "level", "via_services"],
+              "properties": {
+                "key_arn": {"type": "string", "pattern": "^arn:aws[a-z-]*:kms:[a-z0-9-]+:[0-9]{12}:key/.+$"},
+                "level": {"$ref": "#/$defs/level"},
+                "via_services": {
+                  "type": "array",
+                  "minItems": 1,
+                  "uniqueItems": true,
+                  "items": {"enum": ["s3", "rds", "ec2", "logs", "secretsmanager", "sns", "sqs"]}
+                }
+              }
+            }
+          },
+          "log_groups": {
+            "type": "array",
+            "default": [],
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["log_group_arn"],
+              "properties": {
+                "log_group_arn": {"type": "string", "pattern": "^arn:aws[a-z-]*:logs:[a-z0-9-]+:[0-9]{12}:log-group:[A-Za-z0-9_./#-]+$"}
+              }
+            }
+          }
+        }
+      },
+      "permissions_boundary_arn": {
+        "oneOf": [{"type": "null"}, {"type": "string", "pattern": "^arn:aws[a-z-]*:iam::([0-9]{12}|aws):policy/.+$"}],
+        "default": null
+      },
+      "tags": {
+        "type": "object",
+        "required": ["Application", "Environment", "Owner", "CostCenter", "ManagedBy", "GeneratedBy", "A2IJobId"],
+        "propertyNames": {"not": {"enum": ["Name", "A2IResourceId"]}},
+        "properties": {
+          "ManagedBy": {"const": "terraform"},
+          "GeneratedBy": {"const": "arch-to-infra-engine"}
+        },
+        "additionalProperties": {"type": "string", "minLength": 1, "maxLength": 256}
+      }
+    },
+    "$defs": {
+      "ir_id": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,62}$"},
+      "level": {"enum": ["read", "write", "read_write"]}
+    }
+  },
+  "outputs": {
+    "role_arn": "ARN of the role.",
+    "role_name": "Name of the role.",
+    "instance_profile_name": "Name of the instance profile, or null for a role not assumed by EC2.",
+    "instance_profile_arn": "ARN of the instance profile, or null for a role not assumed by EC2."
+  },
+  "notes": "An rds_monitoring role takes no access (checked by a precondition), and each bucket and prefix, key or log group may appear once (a validation); JSON Schema covers each input on its own. The Security & IAM tool turns the IR's access intents (target + level) into these inputs by looking up each target's ARN in the other modules' outputs, and adds the key that encrypts each target with the matching via_services."
+}

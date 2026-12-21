@@ -295,3 +295,47 @@ def test_kms_example_aliases_are_what_the_assembly_tool_generates(kms_inputs):
     naming = load()
     for key, value in kms_inputs["keys"].items():
         assert naming.name("kms_key", key, prefix="shop", env="dev") == value["alias"]
+
+
+# ---- security-iam-role -------------------------------------------------------------------------
+
+IAM = MODULES_DIR / "security-iam-role"
+
+
+@pytest.fixture
+def iam_inputs() -> dict:
+    return json.loads((IAM / "examples/app-server/inputs.json").read_text())
+
+
+@pytest.mark.parametrize(
+    ("path", "value"),
+    [
+        (("role", "name"), "ShopAppRole"),
+        (("role", "assumed_by"), "lambda"),
+        (("role", "max_session_duration"), 60),
+        (("access", "s3_buckets", 0, "bucket_arn"), "arn:aws:s3:::shop-dev-assets/*"),
+        (("access", "s3_buckets", 0, "level"), "admin"),
+        (("access", "s3_buckets", 0, "prefix"), "*"),
+        (("access", "kms_keys", 0, "via_services"), []),
+        (("access", "kms_keys", 0, "via_services"), ["iam"]),
+        (("access", "kms_keys", 0, "key_arn"), "arn:aws:kms:us-east-1:123456789012:alias/x"),
+        (
+            ("access", "log_groups", 0, "log_group_arn"),
+            "arn:aws:logs:us-east-1:123456789012:log-group:*",
+        ),
+        (("tags", "A2IResourceId"), "x"),
+    ],
+)
+def test_iam_contract_refuses(iam_inputs, path, value):
+    target = iam_inputs
+    for key in path[:-1]:
+        target = target[key]
+    target[path[-1]] = value
+    assert list(Draft202012Validator(contract(IAM)["inputs"]).iter_errors(iam_inputs))
+
+
+def test_iam_example_name_is_what_the_assembly_tool_generates(iam_inputs):
+    from tools.naming import load
+
+    role = iam_inputs["role"]
+    assert load().name("iam_role", role["ir_resource_id"], prefix="shop", env="dev") == role["name"]
