@@ -12,7 +12,12 @@ locals {
 
   # Log groups follow /{prefix}/{env}/{component} (config/naming.yaml), and the tags carry the
   # prefix and environment, so CloudWatch Logs may use a key only for this workload's log groups.
-  log_group_arns = "arn:${local.partition}:logs:${local.region}:${local.account_id}:log-group:/${var.tags["Application"]}/${var.tags["Environment"]}/*"
+  # RDS fixes its own log group names (/aws/rds/instance/<database>/<log>); the workload's
+  # databases are named {prefix}-{env}-..., so only theirs match.
+  log_group_arns = [
+    "arn:${local.partition}:logs:${local.region}:${local.account_id}:log-group:/${var.tags["Application"]}/${var.tags["Environment"]}/*",
+    "arn:${local.partition}:logs:${local.region}:${local.account_id}:log-group:/aws/rds/instance/${var.tags["Application"]}-${var.tags["Environment"]}-*",
+  ]
 
   autoscaling_role_arn = "arn:${local.partition}:iam::${local.account_id}:role/aws-service-role/autoscaling.amazonaws.com/AWSServiceRoleForAutoScaling"
 }
@@ -57,7 +62,7 @@ data "aws_iam_policy_document" "key" {
       condition {
         test     = "ArnLike"
         variable = "kms:EncryptionContext:aws:logs:arn"
-        values   = [local.log_group_arns]
+        values   = local.log_group_arns
       }
     }
   }

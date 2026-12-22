@@ -17,7 +17,7 @@ policy baseline requires encryption with a customer-managed key (DESIGN.md D11).
 | Key | Alias | Encrypts | Service access |
 |---|---|---|---|
 | `kms_data` | `alias/shop-dev-data` | the database, the assets bucket, the app servers' EBS volumes | `autoscaling` |
-| `kms_logs` | `alias/shop-dev-logs` | the log groups, including VPC flow logs | `cloudwatch_logs` |
+| `kms_logs` | `alias/shop-dev-logs` | the log groups, including VPC flow logs and the database logs | `cloudwatch_logs` |
 
 All keys of a workload go into one module call.
 
@@ -40,7 +40,7 @@ through a given service, such as S3 or RDS.
 
 | Value | Statement | Limited to |
 |---|---|---|
-| `cloudwatch_logs` | CloudWatch Logs may encrypt and decrypt | Log groups named `/{Application}/{Environment}/*` in this account and Region (the naming convention's log group pattern) |
+| `cloudwatch_logs` | CloudWatch Logs may encrypt and decrypt | In this account and Region: log groups named `/{Application}/{Environment}/*` (the naming convention's log group pattern), and the workload's RDS log groups `/aws/rds/instance/{Application}-{Environment}-*` (RDS fixes those names) |
 | `autoscaling` | The Auto Scaling service-linked role may use the key and create grants | Grants for AWS resources only (`kms:GrantIsForAWSResource`), so it can attach encrypted volumes and nothing else |
 
 No statement allows a principal outside the account, and the policy lockout safety check is never

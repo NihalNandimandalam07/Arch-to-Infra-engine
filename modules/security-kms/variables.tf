@@ -8,6 +8,7 @@ variable "keys" {
     (alias/{prefix}-{env}-{component}). service_access lets an AWS service use the key directly,
     which some services need in the key policy itself:
       cloudwatch_logs  CloudWatch Logs encrypts log groups named /{Application}/{Environment}/...
+                       and the workload's RDS log groups /aws/rds/instance/{Application}-{Environment}-...
       autoscaling      the Auto Scaling service-linked role launches instances with encrypted EBS
     Everything else (S3, RDS, EBS from your own roles) uses the key through IAM policies, which
     the security-iam-role module writes with kms:ViaService.
@@ -72,7 +73,7 @@ variable "tags" {
     The mandatory tags shared by every resource (DESIGN.md §16.2): Application, Environment,
     Owner, CostCenter, ManagedBy, GeneratedBy, A2IJobId, plus any extra deployment tags. The
     module adds Name and A2IResourceId per key. Application and Environment also limit which log
-    groups CloudWatch Logs may encrypt (/{Application}/{Environment}/...).
+    groups CloudWatch Logs may encrypt.
   EOT
   type        = map(string)
 

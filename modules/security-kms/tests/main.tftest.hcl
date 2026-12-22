@@ -80,8 +80,9 @@ run "three_tier_keys" {
   assert {
     condition = (
       one(data.aws_iam_policy_document.key["kms_logs"].statement[1].condition).variable == "kms:EncryptionContext:aws:logs:arn" &&
-      length(one(data.aws_iam_policy_document.key["kms_logs"].statement[1].condition).values) == 1 &&
-      contains(one(data.aws_iam_policy_document.key["kms_logs"].statement[1].condition).values, "arn:aws:logs:us-east-1:123456789012:log-group:/shop/dev/*")
+      length(one(data.aws_iam_policy_document.key["kms_logs"].statement[1].condition).values) == 2 &&
+      contains(one(data.aws_iam_policy_document.key["kms_logs"].statement[1].condition).values, "arn:aws:logs:us-east-1:123456789012:log-group:/shop/dev/*") &&
+      contains(one(data.aws_iam_policy_document.key["kms_logs"].statement[1].condition).values, "arn:aws:logs:us-east-1:123456789012:log-group:/aws/rds/instance/shop-dev-*")
     )
     error_message = "CloudWatch Logs may use the key only for this workload's log groups."
   }

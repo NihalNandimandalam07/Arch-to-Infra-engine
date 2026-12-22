@@ -1,6 +1,6 @@
 {
   "name": "security-kms",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Customer-managed KMS keys with automatic rotation, an alias each, and a key policy that delegates to IAM plus only the service access each key needs.",
   "ir_types": ["kms_key"],
   "terraform": {
@@ -10,7 +10,7 @@
   "secure_defaults": [
     "Automatic key rotation is always on (yearly by default, at least every 2560 days, at most every 90).",
     "Keys are symmetric, single-Region and deleted only after a 7 to 30 day waiting period (30 by default).",
-    "The key policy lets the account manage the key through IAM and grants services only what they need: CloudWatch Logs for this workload's log groups, and the Auto Scaling service-linked role for encrypted volumes.",
+    "The key policy lets the account manage the key through IAM and grants services only what they need: CloudWatch Logs for this workload's log groups (its own and its RDS databases'), and the Auto Scaling service-linked role for encrypted volumes.",
     "No key policy statement allows any principal outside the account, and the policy lockout safety check is never bypassed.",
     "Aliases must follow config/naming.yaml and every key carries the mandatory tags plus its own Name and A2IResourceId."
   ],
