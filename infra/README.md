@@ -16,6 +16,7 @@ The main Terraform stack for the engine's own AWS resources. State lives in the 
 | `extraction.tf` | Extraction Lambda `<prefix>-extract-fn` (1 GB, 15 min) and its role: calls Claude through the Anthropic Messages API on Bedrock (`bedrock-mantle:CreateInference`), writes `ir/extracted.json` and `ir/extraction.json`; Bedrock Guardrail `<prefix>-diagram-text-guardrail` (prompt-attack filter) and a pinned version of it |
 | `review.tf` | Review Lambda `<prefix>-review-fn` (256 MB, 30 s) and its role: stores the task token, marks the job `AWAITING_REVIEW`, sends the review email, and applies the submitted review |
 | `notifications.tf` | SNS topic `<prefix>-review-and-approval` (engine KMS key; only the review Lambda may publish; TLS only) and an email subscription per address in `notification_emails` |
+| `registry.tf` | Approved Module Registry bucket `<prefix>-registry-<account>-<region>` (DESIGN.md §10): `modules/<name>/<version>.zip`, `registry/index.json`, `kb/`; nothing expires; module zips are write-once (uploads to `modules/` must send `If-None-Match: *`, deletes there are refused) |
 | `modules/secure_bucket/` | Internal module: versioned, SSE-KMS, public access blocked, ACLs off, TLS only, wrong-key uploads denied, optional Object Lock, optional EventBridge notifications, optional extra policy statements |
 
 Later phases add `agentcore.tf` and others here.
@@ -42,6 +43,7 @@ terraform apply tfplan
 - **The evidence bucket's Object Lock can't be turned off.** In GOVERNANCE mode, an admin with `s3:BypassGovernanceRetention` can still delete locked objects, which is useful for cleanup in a sandbox. Use COMPLIANCE for production: then nobody, including root, can delete objects before their retention expires.
 - **Destroying the evidence bucket requires emptying it first,** which Object Lock blocks until retention has passed (or until a governance bypass is used).
 - **The jobs table has deletion protection on.** Turn it off (`deletion_protection_enabled = false`, apply) before a deliberate teardown.
+- **Published module zips can't be replaced or deleted,** administrators included (`DenyModuleOverwrite`, `DenyModuleDeletion` in `registry.tf`). A changed module needs a new version. To tear the registry down, remove the `DenyModuleDeletion` statement and apply, then empty and delete the bucket.
 - **API Gateway logging role is account-wide.** If the account already has one configured (`aws apigateway get-account`), set `manage_apigw_logging_role = false`. Destroying this stack doesn't unset the account setting.
 - **Extraction model and effort** are the variables `extraction_model_id` (default `anthropic.claude-sonnet-5`) and `extraction_effort` (default `high`). The model must be allowed by the organisation's SCP. The Bedrock permission is on the account's projects (`arn:aws:bedrock-mantle:<region>:<account>:project/*`); this endpoint has no per-model IAM resource.
 - **The guardrail is used by version.** Changing its configuration replaces `aws_bedrock_guardrail_version` and updates the Lambda's `GUARDRAIL_VERSION` in the same apply.
