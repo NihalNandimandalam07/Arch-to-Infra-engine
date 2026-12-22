@@ -339,3 +339,65 @@ def test_iam_example_name_is_what_the_assembly_tool_generates(iam_inputs):
 
     role = iam_inputs["role"]
     assert load().name("iam_role", role["ir_resource_id"], prefix="shop", env="dev") == role["name"]
+
+
+# ---- storage-s3 --------------------------------------------------------------------------------
+
+S3 = MODULES_DIR / "storage-s3"
+
+
+def _s3_example(name: str) -> dict:
+    return json.loads((S3 / f"examples/{name}/inputs.json").read_text())
+
+
+def _s3_errors(inputs: dict) -> list:
+    return list(Draft202012Validator(contract(S3)["inputs"]).iter_errors(inputs))
+
+
+@pytest.mark.parametrize(
+    ("example", "change"),
+    [
+        ("assets", lambda i: i["bucket"].update(name="shop-assets")),
+        ("assets", lambda i: i.pop("kms_key_arn")),  # data bucket without a key
+        ("assets", lambda i: i.update(kms_key_arn="alias/shop-dev-data")),
+        ("assets", lambda i: i["bucket"].update(versioning=False)),
+        ("assets", lambda i: i["bucket"].update(purpose="archive")),
+        ("assets", lambda i: i["access_logging"].update(target_prefix="s3/assets")),  # no "/"
+        ("assets", lambda i: i["retention"].update(transition_to_standard_ia_days=7)),
+        ("log-bucket", lambda i: i.update(kms_key_arn=_s3_example("assets")["kms_key_arn"])),
+        ("log-bucket", lambda i: i["bucket"].update(purpose="static_assets")),
+        (
+            "log-bucket",
+            lambda i: i.update(access_logging={"target_bucket": "x-y", "target_prefix": "a/"}),
+        ),
+        ("log-bucket", lambda i: i["log_delivery"].update(alb_prefixes=["/AWSLogs/"])),
+        ("log-bucket", lambda i: i["tags"].update(Name="x")),
+    ],
+)
+def test_s3_contract_refuses(example, change):
+    inputs = _s3_example(example)
+    change(inputs)
+    assert _s3_errors(inputs)
+
+
+def test_s3_log_bucket_may_switch_versioning_off():
+    inputs = _s3_example("log-bucket")
+    inputs["bucket"]["versioning"] = False
+    assert _s3_errors(inputs) == []
+
+
+def test_s3_example_names_are_what_the_assembly_tool_generates():
+    from tools.naming import load
+
+    naming = load()
+    for example in ("assets", "log-bucket"):
+        bucket = _s3_example(example)["bucket"]
+        generated = naming.name(
+            "s3_bucket",
+            bucket["ir_resource_id"],
+            prefix="shop",
+            env="dev",
+            account_id="123456789012",
+            region="us-east-1",
+        )
+        assert generated == bucket["name"]

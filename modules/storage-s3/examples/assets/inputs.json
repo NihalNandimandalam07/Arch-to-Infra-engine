@@ -1,0 +1,24 @@
+{
+  "bucket": {
+    "name": "shop-dev-assets-123456789012-us-east-1",
+    "ir_resource_id": "s3_assets",
+    "purpose": "static_assets"
+  },
+  "kms_key_arn": "arn:aws:kms:us-east-1:123456789012:key/11111111-2222-3333-4444-555555555555",
+  "access_logging": {
+    "target_bucket": "shop-dev-logs-123456789012-us-east-1",
+    "target_prefix": "s3/assets/"
+  },
+  "retention": {
+    "noncurrent_version_expiration_days": 90
+  },
+  "tags": {
+    "Application": "shop",
+    "Environment": "dev",
+    "Owner": "platform-team",
+    "CostCenter": "1234",
+    "ManagedBy": "terraform",
+    "GeneratedBy": "arch-to-infra-engine",
+    "A2IJobId": "example"
+  }
+}

@@ -1,0 +1,113 @@
+{
+  "name": "storage-s3",
+  "version": "1.0.0",
+  "description": "A private, encrypted, versioned S3 bucket with a TLS-only policy and lifecycle rules; optionally a log bucket for load balancer and S3 server access logs.",
+  "ir_types": ["s3_bucket"],
+  "terraform": {
+    "required_version": ">= 1.10",
+    "providers": {"aws": ">= 6.0, < 7.0"}
+  },
+  "secure_defaults": [
+    "All public access is blocked and ACLs are disabled; access is decided by policies only.",
+    "Default encryption with a customer-managed KMS key and S3 Bucket Keys; uploads naming another algorithm or key are refused. Only a log bucket uses SSE-S3, because AWS log delivery requires it.",
+    "The bucket policy refuses requests without TLS and with TLS older than 1.2.",
+    "Versioning is on (only a log bucket may switch it off) and old versions expire after 90 days by default; unfinished multipart uploads are removed after 7 days.",
+    "Log delivery is granted only to the AWS log services, under the given prefixes, for this account's load balancers and buckets.",
+    "The bucket is never force-destroyed, and its name must end in this account ID and Region.",
+    "Names must follow config/naming.yaml and the bucket carries the mandatory tags plus its own Name and A2IResourceId."
+  ],
+  "inputs": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["bucket", "tags"],
+    "properties": {
+      "bucket": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "ir_resource_id", "purpose"],
+        "properties": {
+          "name": {"type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*-[0-9]{12}-[a-z]{2}(-gov)?-[a-z]+-[0-9]$", "maxLength": 63},
+          "ir_resource_id": {"$ref": "#/$defs/ir_id"},
+          "purpose": {"enum": ["static_assets", "application_data", "logs", "backups", "other"]},
+          "versioning": {"type": "boolean", "default": true}
+        },
+        "if": {"properties": {"versioning": {"const": false}}, "required": ["versioning"]},
+        "then": {"properties": {"purpose": {"const": "logs"}}}
+      },
+      "kms_key_arn": {
+        "oneOf": [{"type": "null"}, {"type": "string", "pattern": "^arn:aws[a-z-]*:kms:[a-z0-9-]+:[0-9]{12}:key/.+$"}],
+        "default": null
+      },
+      "log_delivery": {
+        "oneOf": [
+          {"type": "null"},
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "minProperties": 1,
+            "properties": {
+              "alb_prefixes": {"type": "array", "items": {"$ref": "#/$defs/log_prefix"}, "default": []},
+              "s3_access_log_prefixes": {"type": "array", "items": {"$ref": "#/$defs/log_prefix"}, "default": []}
+            }
+          }
+        ],
+        "default": null
+      },
+      "access_logging": {
+        "oneOf": [
+          {"type": "null"},
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["target_bucket", "target_prefix"],
+            "properties": {
+              "target_bucket": {"type": "string", "pattern": "^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$"},
+              "target_prefix": {"type": "string", "pattern": "^[a-z0-9]+([/-][a-z0-9]+)*/$"}
+            }
+          }
+        ],
+        "default": null
+      },
+      "retention": {
+        "type": "object",
+        "additionalProperties": false,
+        "default": {},
+        "properties": {
+          "noncurrent_version_expiration_days": {"type": "integer", "minimum": 1, "default": 90},
+          "current_version_expiration_days": {"oneOf": [{"type": "null"}, {"type": "integer", "minimum": 1}]},
+          "transition_to_standard_ia_days": {"oneOf": [{"type": "null"}, {"type": "integer", "minimum": 30}]}
+        }
+      },
+      "tags": {
+        "type": "object",
+        "required": ["Application", "Environment", "Owner", "CostCenter", "ManagedBy", "GeneratedBy", "A2IJobId"],
+        "propertyNames": {"not": {"enum": ["Name", "A2IResourceId"]}},
+        "properties": {
+          "ManagedBy": {"const": "terraform"},
+          "GeneratedBy": {"const": "arch-to-infra-engine"}
+        },
+        "additionalProperties": {"type": "string", "minLength": 1, "maxLength": 256}
+      }
+    },
+    "if": {"properties": {"log_delivery": {"type": "object"}}, "required": ["log_delivery"]},
+    "then": {
+      "properties": {
+        "bucket": {"properties": {"purpose": {"const": "logs"}}},
+        "kms_key_arn": {"type": "null"},
+        "access_logging": {"type": "null"}
+      }
+    },
+    "else": {"required": ["kms_key_arn"], "properties": {"kms_key_arn": {"type": "string"}}},
+    "$defs": {
+      "ir_id": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,62}$"},
+      "log_prefix": {"type": "string", "pattern": "^$|^[a-z0-9]+([/-][a-z0-9]+)*$"}
+    }
+  },
+  "outputs": {
+    "bucket_name": "Name of the bucket.",
+    "bucket_arn": "ARN of the bucket.",
+    "bucket_regional_domain_name": "Regional domain name of the bucket."
+  },
+  "notes": "The name must end in the deploying account and Region, and objects must expire after they move to Standard-IA; the module checks these with a precondition and a validation. JSON Schema also covers the pairing rules (a log bucket has no KMS key and no access logging of its own; every other bucket has a KMS key)."
+}

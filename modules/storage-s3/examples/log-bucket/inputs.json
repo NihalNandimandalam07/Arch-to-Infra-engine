@@ -1,0 +1,28 @@
+{
+  "bucket": {
+    "name": "shop-dev-logs-123456789012-us-east-1",
+    "ir_resource_id": "s3_logs",
+    "purpose": "logs"
+  },
+  "log_delivery": {
+    "alb_prefixes": [
+      "alb/web"
+    ],
+    "s3_access_log_prefixes": [
+      "s3"
+    ]
+  },
+  "retention": {
+    "current_version_expiration_days": 365,
+    "noncurrent_version_expiration_days": 30
+  },
+  "tags": {
+    "Application": "shop",
+    "Environment": "dev",
+    "Owner": "platform-team",
+    "CostCenter": "1234",
+    "ManagedBy": "terraform",
+    "GeneratedBy": "arch-to-infra-engine",
+    "A2IJobId": "example"
+  }
+}
