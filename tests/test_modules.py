@@ -401,3 +401,58 @@ def test_s3_example_names_are_what_the_assembly_tool_generates():
             region="us-east-1",
         )
         assert generated == bucket["name"]
+
+
+# ---- data-rds ----------------------------------------------------------------------------------
+
+RDS = MODULES_DIR / "data-rds"
+
+
+@pytest.fixture
+def rds_inputs() -> dict:
+    return json.loads((RDS / "examples/postgres/inputs.json").read_text())
+
+
+def _rds_errors(inputs: dict) -> list:
+    return list(Draft202012Validator(contract(RDS)["inputs"]).iter_errors(inputs))
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("name", "1shop-dev-main-rds"),
+        ("engine", "unknown"),
+        ("engine_version", "11"),
+        ("engine_version", "8.0"),  # a MySQL version for PostgreSQL
+        ("master_username", "postgres"),
+        ("backup_retention_days", 0),
+        ("monitoring_interval", 0),
+        ("allocated_storage_gb", 10),
+        ("port", 80),
+    ],
+)
+def test_rds_contract_refuses(rds_inputs, field, value):
+    rds_inputs["database"][field] = value
+    assert _rds_errors(rds_inputs)
+
+
+def test_rds_contract_requires_multi_az_and_protection_in_prod(rds_inputs):
+    rds_inputs["tags"]["Environment"] = "prod"
+    assert _rds_errors(rds_inputs) == []  # the example is Multi-AZ and protected by default
+    rds_inputs["database"]["multi_az"] = False
+    assert _rds_errors(rds_inputs)
+    rds_inputs["database"]["multi_az"] = True
+    rds_inputs["database"]["deletion_protection"] = False
+    assert _rds_errors(rds_inputs)
+
+
+def test_rds_contract_accepts_mysql(rds_inputs):
+    rds_inputs["database"].update(engine="mysql", engine_version="8.0.39")
+    assert _rds_errors(rds_inputs) == []
+
+
+def test_rds_example_name_is_what_the_assembly_tool_generates(rds_inputs):
+    from tools.naming import load
+
+    db = rds_inputs["database"]
+    assert load().name("rds_instance", db["ir_resource_id"], prefix="shop", env="dev") == db["name"]

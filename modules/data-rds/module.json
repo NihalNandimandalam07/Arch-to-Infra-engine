@@ -1,0 +1,116 @@
+{
+  "name": "data-rds",
+  "version": "1.0.0",
+  "description": "A private, encrypted RDS instance (PostgreSQL, MySQL or MariaDB) with a password managed by RDS in Secrets Manager, TLS required, backups, Enhanced Monitoring, Performance Insights and encrypted logs.",
+  "ir_types": ["rds_instance"],
+  "terraform": {
+    "required_version": ">= 1.10",
+    "providers": {"aws": ">= 6.0, < 7.0"}
+  },
+  "secure_defaults": [
+    "Never publicly accessible; it lives in the private data subnets behind its security group.",
+    "Storage, snapshots, Performance Insights and the master password secret are encrypted with the workload's customer-managed key.",
+    "RDS generates, stores (Secrets Manager) and rotates the master password; nobody types it. IAM database authentication is on.",
+    "Connections must use TLS (rds.force_ssl or require_secure_transport); slow queries and schema changes are logged.",
+    "Automated backups are kept 1 to 35 days (7 by default) and can't be switched off; deletion protection is on by default, and a final snapshot is always taken.",
+    "In prod, Multi-AZ and deletion protection are required (DESIGN.md D11).",
+    "Enhanced Monitoring, Performance Insights and log exports are always on; log groups are encrypted and kept at least 90 days.",
+    "Minor versions update automatically; major upgrades only when asked. Names must follow config/naming.yaml and resources carry the mandatory tags."
+  ],
+  "inputs": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["database", "subnet_ids", "security_group_ids", "kms_key_arn", "monitoring_role_arn", "logs", "tags"],
+    "properties": {
+      "database": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "ir_resource_id", "engine", "engine_version", "instance_class"],
+        "properties": {
+          "name": {"type": "string", "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*-rds$", "maxLength": 63},
+          "ir_resource_id": {"$ref": "#/$defs/ir_id"},
+          "engine": {"enum": ["postgres", "mysql", "mariadb"]},
+          "engine_version": {"type": "string"},
+          "instance_class": {"type": "string", "pattern": "^db\\.[a-z0-9]+\\.[a-z0-9]+$"},
+          "allocated_storage_gb": {"type": "integer", "minimum": 20, "maximum": 65536, "default": 20},
+          "max_allocated_storage_gb": {"oneOf": [{"type": "null"}, {"type": "integer", "minimum": 21, "maximum": 65536}]},
+          "multi_az": {"type": "boolean", "default": false},
+          "database_name": {"oneOf": [{"type": "null"}, {"type": "string", "pattern": "^[a-zA-Z][a-zA-Z0-9_]{0,62}$"}]},
+          "master_username": {
+            "type": "string",
+            "pattern": "^[a-zA-Z][a-zA-Z0-9_]{0,15}$",
+            "not": {"enum": ["admin", "root", "postgres", "mysql", "rdsadmin", "rdsrepladmin", "rds_superuser", "rdsproxyadmin"]},
+            "default": "dbadmin"
+          },
+          "port": {"oneOf": [{"type": "null"}, {"type": "integer", "minimum": 1150, "maximum": 65535}]},
+          "backup_retention_days": {"type": "integer", "minimum": 1, "maximum": 35, "default": 7},
+          "backup_window": {"oneOf": [{"type": "null"}, {"type": "string", "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]-([01][0-9]|2[0-3]):[0-5][0-9]$"}]},
+          "maintenance_window": {"oneOf": [{"type": "null"}, {"type": "string", "pattern": "^(mon|tue|wed|thu|fri|sat|sun):([01][0-9]|2[0-3]):[0-5][0-9]-(mon|tue|wed|thu|fri|sat|sun):([01][0-9]|2[0-3]):[0-5][0-9]$"}]},
+          "deletion_protection": {"type": "boolean", "default": true},
+          "monitoring_interval": {"enum": [1, 5, 10, 15, 30, 60], "default": 60}
+        },
+        "allOf": [
+          {
+            "if": {"properties": {"engine": {"const": "postgres"}}},
+            "then": {"properties": {"engine_version": {"pattern": "^1[3-7](\\.[0-9]+)?$"}}}
+          },
+          {
+            "if": {"properties": {"engine": {"const": "mysql"}}},
+            "then": {"properties": {"engine_version": {"pattern": "^8\\.(0|4)(\\.[0-9]+)?$"}}}
+          },
+          {
+            "if": {"properties": {"engine": {"const": "mariadb"}}},
+            "then": {"properties": {"engine_version": {"pattern": "^(10\\.(6|11)|11\\.4)(\\.[0-9]+)?$"}}}
+          }
+        ]
+      },
+      "subnet_ids": {"type": "array", "minItems": 2, "uniqueItems": true, "items": {"type": "string", "pattern": "^subnet-[0-9a-f]{8,17}$"}},
+      "security_group_ids": {"type": "array", "minItems": 1, "maxItems": 5, "items": {"type": "string", "pattern": "^sg-[0-9a-f]{8,17}$"}},
+      "kms_key_arn": {"$ref": "#/$defs/kms_arn"},
+      "monitoring_role_arn": {"type": "string", "pattern": "^arn:aws[a-z-]*:iam::[0-9]{12}:role/.+$"},
+      "logs": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["kms_key_arn"],
+        "properties": {
+          "kms_key_arn": {"$ref": "#/$defs/kms_arn"},
+          "retention_days": {"enum": [90, 120, 150, 180, 365, 400, 545, 731, 1096, 1827, 2192, 2557, 2922, 3288, 3653], "default": 365}
+        }
+      },
+      "tags": {
+        "type": "object",
+        "required": ["Application", "Environment", "Owner", "CostCenter", "ManagedBy", "GeneratedBy", "A2IJobId"],
+        "propertyNames": {"not": {"enum": ["Name", "A2IResourceId"]}},
+        "properties": {
+          "ManagedBy": {"const": "terraform"},
+          "GeneratedBy": {"const": "arch-to-infra-engine"}
+        },
+        "additionalProperties": {"type": "string", "minLength": 1, "maxLength": 256}
+      }
+    },
+    "if": {"properties": {"tags": {"properties": {"Environment": {"const": "prod"}}, "required": ["Environment"]}}},
+    "then": {
+      "properties": {
+        "database": {
+          "required": ["multi_az"],
+          "properties": {"multi_az": {"const": true}, "deletion_protection": {"const": true}}
+        }
+      }
+    },
+    "$defs": {
+      "ir_id": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,62}$"},
+      "kms_arn": {"type": "string", "pattern": "^arn:aws[a-z-]*:kms:[a-z0-9-]+:[0-9]{12}:key/.+$"}
+    }
+  },
+  "outputs": {
+    "db_instance_identifier": "Identifier of the instance (CloudWatch DBInstanceIdentifier dimension).",
+    "db_instance_arn": "ARN of the instance.",
+    "db_instance_resource_id": "Resource ID of the instance, for IAM database authentication policies.",
+    "endpoint_address": "Host name applications connect to.",
+    "port": "Port applications connect to.",
+    "master_user_secret_arn": "ARN of the Secrets Manager secret holding the master password.",
+    "log_group_names": "CloudWatch log groups of the database, keyed by log type."
+  },
+  "notes": "max_allocated_storage_gb must be larger than allocated_storage_gb (a module validation). The logs key must allow CloudWatch Logs for /aws/rds/instance/{prefix}-{env}-* (security-kms 1.1.0 or later with cloudwatch_logs). Read replicas (IR read_replicas) aren't built by this version."
+}
