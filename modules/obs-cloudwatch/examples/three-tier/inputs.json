@@ -1,0 +1,65 @@
+{
+  "log_groups": {
+    "log_app": {
+      "name": "/shop/dev/app",
+      "ir_resource_id": "log_app",
+      "retention_days": 90,
+      "deletion_protection": false
+    }
+  },
+  "kms_key_arn": "arn:aws:kms:us-east-1:123456789012:key/11111111-2222-3333-4444-555555555555",
+  "alarms": {
+    "alarm_app_cpu": {
+      "name": "shop-dev-app-cpu-alarm",
+      "ir_resource_id": "alarm_app_cpu",
+      "description": "App servers have averaged over 80% CPU for 15 minutes; scaling is at its maximum or not keeping up.",
+      "target": {"type": "autoscaling_group", "id": "shop-dev-app-asg"},
+      "metric": "CPUUtilization",
+      "threshold": 80
+    },
+    "alarm_app_unhealthy": {
+      "name": "shop-dev-app-unhealthy-alarm",
+      "ir_resource_id": "alarm_app_unhealthy",
+      "description": "The load balancer has had no healthy app servers for 2 minutes: the site is down.",
+      "target": {
+        "type": "target_group",
+        "id": "arn:aws:elasticloadbalancing:us-east-1:123456789012:targetgroup/shop-dev-app-tg/0123456789abcdef",
+        "load_balancer_arn": "arn:aws:elasticloadbalancing:us-east-1:123456789012:loadbalancer/app/shop-dev-web-alb/0123456789abcdef"
+      },
+      "metric": "HealthyHostCount",
+      "threshold": 1,
+      "period": 60,
+      "evaluation_periods": 2
+    },
+    "alarm_web_5xx": {
+      "name": "shop-dev-web-5xx-alarm",
+      "ir_resource_id": "alarm_web_5xx",
+      "description": "The load balancer itself returned more than 10 server errors (5xx) in each of 3 five-minute periods.",
+      "target": {
+        "type": "alb",
+        "id": "arn:aws:elasticloadbalancing:us-east-1:123456789012:loadbalancer/app/shop-dev-web-alb/0123456789abcdef"
+      },
+      "metric": "HTTPCode_ELB_5XX_Count",
+      "threshold": 10
+    },
+    "alarm_db_storage": {
+      "name": "shop-dev-db-storage-alarm",
+      "ir_resource_id": "alarm_db_storage",
+      "description": "The database has less than 2 GiB of free storage; storage autoscaling may be at its limit.",
+      "target": {"type": "rds_instance", "id": "shop-dev-main-rds"},
+      "metric": "FreeStorageSpace",
+      "threshold": 2147483648,
+      "evaluation_periods": 1
+    }
+  },
+  "alarm_topic_arns": ["arn:aws:sns:us-east-1:123456789012:shop-dev-alerts"],
+  "tags": {
+    "Application": "shop",
+    "Environment": "dev",
+    "Owner": "platform-team",
+    "CostCenter": "1234",
+    "ManagedBy": "terraform",
+    "GeneratedBy": "arch-to-infra-engine",
+    "A2IJobId": "example"
+  }
+}

@@ -561,3 +561,99 @@ def test_ec2_example_name_is_what_the_assembly_tool_generates(ec2_inputs):
     inst = ec2_inputs["instance"]
     generated = load().name("ec2_instance", inst["ir_resource_id"], prefix="shop", env="dev")
     assert generated == inst["name"]
+
+
+# ---- obs-cloudwatch ----------------------------------------------------------------------------
+
+OBS = MODULES_DIR / "obs-cloudwatch"
+
+
+@pytest.fixture
+def obs_inputs() -> dict:
+    return json.loads((OBS / "examples/three-tier/inputs.json").read_text())
+
+
+def _obs_errors(inputs: dict) -> list:
+    return list(Draft202012Validator(contract(OBS)["inputs"]).iter_errors(inputs))
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("name", "/shop-app-logs"),
+        ("retention_days", 100),
+        ("deletion_protection", "no"),
+    ],
+)
+def test_obs_contract_refuses_log_group(obs_inputs, field, value):
+    obs_inputs["log_groups"]["log_app"][field] = value
+    assert _obs_errors(obs_inputs)
+
+
+@pytest.mark.parametrize(
+    ("alarm", "field", "value"),
+    [
+        ("alarm_app_cpu", "name", "app-cpu"),
+        ("alarm_app_cpu", "description", " "),
+        ("alarm_app_cpu", "threshold", -1),
+        ("alarm_app_cpu", "statistic", "p99"),
+        ("alarm_app_cpu", "period", 90),
+        ("alarm_app_cpu", "treat_missing_data", "zero"),
+        ("alarm_db_storage", "metric", "HealthyHostCount"),
+    ],
+)
+def test_obs_contract_refuses_alarm(obs_inputs, alarm, field, value):
+    obs_inputs["alarms"][alarm][field] = value
+    assert _obs_errors(obs_inputs)
+
+
+def test_obs_contract_refuses_a_target_id_of_the_wrong_kind(obs_inputs):
+    obs_inputs["alarms"]["alarm_app_cpu"]["target"]["id"] = "i-0123456789abcdef0"
+    assert _obs_errors(obs_inputs)
+
+
+def test_obs_contract_refuses_a_target_group_alarm_without_its_load_balancer(obs_inputs):
+    del obs_inputs["alarms"]["alarm_app_unhealthy"]["target"]["load_balancer_arn"]
+    assert _obs_errors(obs_inputs)
+
+
+def test_obs_contract_refuses_a_load_balancer_on_other_targets(obs_inputs):
+    lb = obs_inputs["alarms"]["alarm_app_unhealthy"]["target"]["load_balancer_arn"]
+    obs_inputs["alarms"]["alarm_app_cpu"]["target"]["load_balancer_arn"] = lb
+    assert _obs_errors(obs_inputs)
+
+
+def test_obs_contract_refuses_a_topic_that_is_not_sns(obs_inputs):
+    obs_inputs["alarm_topic_arns"] = ["arn:aws:sqs:us-east-1:123456789012:shop-dev-alerts"]
+    assert _obs_errors(obs_inputs)
+
+
+def test_obs_example_matches_the_three_tier_ir_and_naming(obs_inputs):
+    """Alarm targets are resources of the three-tier IR, named as their modules name them."""
+    from tools.naming import load
+
+    naming = load()
+    ir = json.loads((MODULES_DIR.parent / "src/ir/examples/three_tier_web.json").read_text())
+    ir_types = {r["id"]: r["type"] for r in ir["resources"]}
+
+    for key, group in obs_inputs["log_groups"].items():
+        assert group["ir_resource_id"] == key
+        name = naming.name("cloudwatch_log_group", key, prefix="shop", env="dev")
+        assert name == group["name"]
+
+    for key, alarm in obs_inputs["alarms"].items():
+        assert alarm["ir_resource_id"] == key
+        assert naming.name("cloudwatch_alarm", key, prefix="shop", env="dev") == alarm["name"]
+
+    targets = {a["target"]["type"]: a["target"]["id"] for a in obs_inputs["alarms"].values()}
+    assert ir_types["asg_app"] == "autoscaling_group"
+    assert targets["autoscaling_group"] == naming.name(
+        "autoscaling_group", "asg_app", prefix="shop", env="dev"
+    )
+    assert ir_types["rds_main"] == "rds_instance"
+    assert targets["rds_instance"] == naming.name(
+        "rds_instance", "rds_main", prefix="shop", env="dev"
+    )
+    assert ir_types["alb_web"] == "alb"
+    alb_name = naming.name("alb", "alb_web", prefix="shop", env="dev")
+    assert f":loadbalancer/app/{alb_name}/" in targets["alb"]
