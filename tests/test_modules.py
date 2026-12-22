@@ -456,3 +456,64 @@ def test_rds_example_name_is_what_the_assembly_tool_generates(rds_inputs):
 
     db = rds_inputs["database"]
     assert load().name("rds_instance", db["ir_resource_id"], prefix="shop", env="dev") == db["name"]
+
+
+# ---- compute-asg -------------------------------------------------------------------------------
+
+ASG = MODULES_DIR / "compute-asg"
+
+
+@pytest.fixture
+def asg_inputs() -> dict:
+    return json.loads((ASG / "examples/app-servers/inputs.json").read_text())
+
+
+def _asg_errors(inputs: dict) -> list:
+    return list(Draft202012Validator(contract(ASG)["inputs"]).iter_errors(inputs))
+
+
+@pytest.mark.parametrize(
+    ("path", "value"),
+    [
+        (("autoscaling_group", "name"), "shop-dev-app-group"),
+        (("autoscaling_group", "launch_template_name"), "shop-dev-app-template"),
+        (("autoscaling_group", "max_size"), 0),
+        (("autoscaling_group", "cpu_target_percent"), 95),
+        (("instance", "os"), "unknown"),
+        (("instance", "ami_id"), "ubuntu-24.04"),
+        (("instance", "root_volume_size_gb"), 4),
+        (("instance_profile_name",), "arn:aws:iam::123456789012:instance-profile/x"),
+        (("target_group_arns",), ["arn:aws:elasticloadbalancing:us-east-1:123456789012:x"]),
+    ],
+)
+def test_asg_contract_refuses(asg_inputs, path, value):
+    target = asg_inputs
+    for key in path[:-1]:
+        target = target[key]
+    target[path[-1]] = value
+    assert _asg_errors(asg_inputs)
+
+
+def test_asg_contract_refuses_windows_on_graviton(asg_inputs):
+    asg_inputs["instance"].update(os="windows", instance_type="t4g.medium")
+    assert _asg_errors(asg_inputs)
+    asg_inputs["instance"]["instance_type"] = "t3.medium"
+    assert _asg_errors(asg_inputs) == []
+
+
+def test_asg_example_matches_the_ir_and_the_naming_tool(asg_inputs):
+    """Sizes and instance come from asg_app; names are what the naming tool makes."""
+    from tools.naming import load
+
+    naming = load()
+    group = asg_inputs["autoscaling_group"]
+    ir = json.loads((MODULES_DIR.parent / "src/ir/examples/three_tier_web.json").read_text())
+    asg = next(r for r in ir["resources"] if r["id"] == group["ir_resource_id"])
+    props = asg["properties"]
+    assert (group["min_size"], group["max_size"]) == (props["min_size"], props["max_size"])
+    assert asg_inputs["instance"]["instance_type"] == props["instance_type"]
+    assert asg_inputs["instance"]["os"] == props["os"]
+    assert naming.name("autoscaling_group", asg["id"], prefix="shop", env="dev") == group["name"]
+    component = naming.component("autoscaling_group", asg["id"])
+    lt = naming.name("launch_template", asg["id"], prefix="shop", env="dev", component=component)
+    assert lt == group["launch_template_name"]

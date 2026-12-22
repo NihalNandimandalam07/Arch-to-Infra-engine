@@ -1,0 +1,87 @@
+{
+  "name": "compute-asg",
+  "version": "1.0.0",
+  "description": "An Auto Scaling group of private servers from a hardened launch template (IMDSv2 only, encrypted volumes, no public IPs, an instance profile), registered with load balancer target groups and replaced gradually when the template changes.",
+  "ir_types": ["autoscaling_group"],
+  "terraform": {
+    "required_version": ">= 1.10",
+    "providers": {"aws": ">= 6.0, < 7.0"}
+  },
+  "secure_defaults": [
+    "IMDSv2 is required with a hop limit of 1, so instance credentials need a session token and containers can't reach them.",
+    "Servers never get public IP addresses; they live in the private app subnets behind their security groups.",
+    "Root volumes are gp3 and encrypted with the workload's customer-managed key.",
+    "Servers run with the given instance profile only (Session Manager access comes from security-iam-role), with detailed monitoring on.",
+    "Images are the latest AWS-published ones for the OS (Amazon Linux 2023, Ubuntu 24.04, Windows Server 2022), looked up by exact image ID, or a pinned AMI whose architecture must match the instance type.",
+    "With a load balancer, unhealthy servers are replaced based on its health checks; template changes roll out with at least 90% of capacity in service.",
+    "Names must follow config/naming.yaml, and the group, servers, volumes and network interfaces carry the mandatory tags."
+  ],
+  "inputs": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["autoscaling_group", "instance", "subnet_ids", "security_group_ids", "instance_profile_name", "kms_key_arn", "tags"],
+    "properties": {
+      "autoscaling_group": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "launch_template_name", "ir_resource_id", "min_size", "max_size"],
+        "properties": {
+          "name": {"type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*-asg$", "maxLength": 255},
+          "launch_template_name": {"type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*-lt$", "maxLength": 128},
+          "ir_resource_id": {"$ref": "#/$defs/ir_id"},
+          "min_size": {"type": "integer", "minimum": 0, "maximum": 100},
+          "max_size": {"type": "integer", "minimum": 1, "maximum": 100},
+          "desired_capacity": {"oneOf": [{"type": "null"}, {"type": "integer", "minimum": 0, "maximum": 100}]},
+          "cpu_scaling": {"type": "boolean", "default": true},
+          "cpu_target_percent": {"type": "number", "minimum": 10, "maximum": 90, "default": 60},
+          "health_check_grace_period": {"type": "integer", "minimum": 0, "maximum": 7200, "default": 300}
+        }
+      },
+      "instance": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["instance_type", "os"],
+        "properties": {
+          "instance_type": {"type": "string", "pattern": "^[a-z][a-z0-9-]*\\.[a-z0-9]+$"},
+          "os": {"enum": ["amazon-linux-2023", "ubuntu", "windows"]},
+          "ami_id": {"oneOf": [{"type": "null"}, {"type": "string", "pattern": "^ami-[0-9a-f]{8,17}$"}]},
+          "root_volume_size_gb": {"oneOf": [{"type": "null"}, {"type": "integer", "minimum": 8, "maximum": 16384}]},
+          "user_data": {"oneOf": [{"type": "null"}, {"type": "string", "maxLength": 12288}]}
+        },
+        "if": {"properties": {"os": {"const": "windows"}}},
+        "then": {"properties": {"instance_type": {"not": {"pattern": "^([a-z]+[0-9]+g[a-z]*|a1)\\."}}}}
+      },
+      "subnet_ids": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"type": "string", "pattern": "^subnet-[0-9a-f]{8,17}$"}},
+      "security_group_ids": {"type": "array", "minItems": 1, "maxItems": 5, "items": {"type": "string", "pattern": "^sg-[0-9a-f]{8,17}$"}},
+      "instance_profile_name": {"type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*-role$", "maxLength": 128},
+      "kms_key_arn": {"type": "string", "pattern": "^arn:aws[a-z-]*:kms:[a-z0-9-]+:[0-9]{12}:key/.+$"},
+      "target_group_arns": {
+        "type": "array",
+        "items": {"type": "string", "pattern": "^arn:aws[a-z-]*:elasticloadbalancing:[a-z0-9-]+:[0-9]{12}:targetgroup/.+$"},
+        "default": []
+      },
+      "tags": {
+        "type": "object",
+        "required": ["Application", "Environment", "Owner", "CostCenter", "ManagedBy", "GeneratedBy", "A2IJobId"],
+        "propertyNames": {"not": {"enum": ["Name", "A2IResourceId"]}},
+        "properties": {
+          "ManagedBy": {"const": "terraform"},
+          "GeneratedBy": {"const": "arch-to-infra-engine"}
+        },
+        "additionalProperties": {"type": "string", "minLength": 1, "maxLength": 256}
+      }
+    },
+    "$defs": {
+      "ir_id": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,62}$"}
+    }
+  },
+  "outputs": {
+    "autoscaling_group_name": "Name of the Auto Scaling group (CloudWatch AutoScalingGroupName dimension).",
+    "autoscaling_group_arn": "ARN of the Auto Scaling group.",
+    "launch_template_id": "ID of the launch template.",
+    "launch_template_latest_version": "Latest version of the launch template.",
+    "ami_id": "Image the servers run."
+  },
+  "notes": "min_size <= desired_capacity <= max_size is checked by a module validation (and by the IR validator's asg_capacity rule); a pinned AMI's architecture is checked against the instance type by a precondition. The data key needs service_access autoscaling (security-kms) so Auto Scaling can launch encrypted volumes. user_data is limited to 16 KB once base64-encoded."
+}
