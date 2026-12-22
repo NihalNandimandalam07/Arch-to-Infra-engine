@@ -1,0 +1,21 @@
+{
+  "instance": {
+    "name": "shop-dev-bastion-ec2",
+    "ir_resource_id": "ec2_bastion",
+    "instance_type": "t4g.micro",
+    "os": "amazon-linux-2023"
+  },
+  "subnet_ids": ["subnet-0a1b2c3d4e5f60003"],
+  "security_group_ids": ["sg-0a1b2c3d4e5f60004"],
+  "instance_profile_name": "shop-dev-bastion-role",
+  "kms_key_arn": "arn:aws:kms:us-east-1:123456789012:key/11111111-2222-3333-4444-555555555555",
+  "tags": {
+    "Application": "shop",
+    "Environment": "dev",
+    "Owner": "platform-team",
+    "CostCenter": "1234",
+    "ManagedBy": "terraform",
+    "GeneratedBy": "arch-to-infra-engine",
+    "A2IJobId": "example"
+  }
+}

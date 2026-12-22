@@ -1,0 +1,71 @@
+{
+  "name": "compute-ec2",
+  "version": "1.0.0",
+  "description": "One or more identical private EC2 servers with the compute-asg hardening (IMDSv2 only, encrypted volumes, no public IPs, an instance profile), optionally registered with load balancer target groups.",
+  "ir_types": ["ec2_instance"],
+  "terraform": {
+    "required_version": ">= 1.10",
+    "providers": {"aws": ">= 6.0, < 7.0"}
+  },
+  "secure_defaults": [
+    "IMDSv2 is required with a hop limit of 1.",
+    "Servers never get public IP addresses; access is through Session Manager (security-iam-role), with no SSH key or open port 22.",
+    "Root volumes are gp3, encrypted with the workload's customer-managed key and tagged.",
+    "Servers run with the given instance profile, EBS-optimised and with detailed monitoring.",
+    "Images are the latest AWS-published ones for the OS, looked up by exact image ID, or a pinned AMI whose architecture must match; a newer image never destroys a running server.",
+    "Names must follow config/naming.yaml and servers and volumes carry the mandatory tags."
+  ],
+  "inputs": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["instance", "subnet_ids", "security_group_ids", "instance_profile_name", "kms_key_arn", "tags"],
+    "properties": {
+      "instance": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "ir_resource_id", "instance_type", "os"],
+        "properties": {
+          "name": {"type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*-ec2$", "maxLength": 250},
+          "ir_resource_id": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,62}$"},
+          "instance_type": {"type": "string", "pattern": "^[a-z][a-z0-9-]*\\.[a-z0-9]+$"},
+          "os": {"enum": ["amazon-linux-2023", "ubuntu", "windows"]},
+          "count": {"type": "integer", "minimum": 1, "maximum": 50, "default": 1},
+          "ami_id": {"oneOf": [{"type": "null"}, {"type": "string", "pattern": "^ami-[0-9a-f]{8,17}$"}]},
+          "root_volume_size_gb": {"oneOf": [{"type": "null"}, {"type": "integer", "minimum": 8, "maximum": 16384}]},
+          "user_data": {"oneOf": [{"type": "null"}, {"type": "string", "maxLength": 12288}]},
+          "termination_protection": {"type": "boolean", "default": false}
+        },
+        "if": {"properties": {"os": {"const": "windows"}}},
+        "then": {"properties": {"instance_type": {"not": {"pattern": "^([a-z]+[0-9]+g[a-z]*|a1)\\."}}}}
+      },
+      "subnet_ids": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"type": "string", "pattern": "^subnet-[0-9a-f]{8,17}$"}},
+      "security_group_ids": {"type": "array", "minItems": 1, "maxItems": 5, "items": {"type": "string", "pattern": "^sg-[0-9a-f]{8,17}$"}},
+      "instance_profile_name": {"type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*-role$", "maxLength": 128},
+      "kms_key_arn": {"type": "string", "pattern": "^arn:aws[a-z-]*:kms:[a-z0-9-]+:[0-9]{12}:key/.+$"},
+      "target_group_arns": {
+        "type": "array",
+        "items": {"type": "string", "pattern": "^arn:aws[a-z-]*:elasticloadbalancing:[a-z0-9-]+:[0-9]{12}:targetgroup/.+$"},
+        "default": []
+      },
+      "tags": {
+        "type": "object",
+        "required": ["Application", "Environment", "Owner", "CostCenter", "ManagedBy", "GeneratedBy", "A2IJobId"],
+        "propertyNames": {"not": {"enum": ["Name", "A2IResourceId"]}},
+        "properties": {
+          "ManagedBy": {"const": "terraform"},
+          "GeneratedBy": {"const": "arch-to-infra-engine"}
+        },
+        "additionalProperties": {"type": "string", "minLength": 1, "maxLength": 256}
+      }
+    }
+  },
+  "outputs": {
+    "instance_ids": "IDs of the servers, in order.",
+    "instance_arns": "ARNs of the servers, in order.",
+    "private_ips": "Private IP addresses of the servers, in order.",
+    "names": "Name tags of the servers, in order.",
+    "ami_id": "Image new servers are created from."
+  },
+  "notes": "A pinned AMI's architecture is checked against the instance type by a precondition. With count > 1, servers are named {prefix}-{env}-{component}-{n}-ec2 and take the subnets in turn. Changing the image never replaces an existing server (ignore_changes on ami); replace one on purpose with terraform apply -replace."
+}

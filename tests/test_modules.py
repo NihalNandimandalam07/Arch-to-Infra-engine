@@ -517,3 +517,47 @@ def test_asg_example_matches_the_ir_and_the_naming_tool(asg_inputs):
     component = naming.component("autoscaling_group", asg["id"])
     lt = naming.name("launch_template", asg["id"], prefix="shop", env="dev", component=component)
     assert lt == group["launch_template_name"]
+
+
+# ---- compute-ec2 -------------------------------------------------------------------------------
+
+EC2 = MODULES_DIR / "compute-ec2"
+
+
+@pytest.fixture
+def ec2_inputs() -> dict:
+    return json.loads((EC2 / "examples/bastion/inputs.json").read_text())
+
+
+def _ec2_errors(inputs: dict) -> list:
+    return list(Draft202012Validator(contract(EC2)["inputs"]).iter_errors(inputs))
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("name", "bastion-host"),
+        ("os", "unknown"),
+        ("count", 0),
+        ("count", 51),
+        ("ami_id", "al2023"),
+        ("root_volume_size_gb", 4),
+        ("termination_protection", "yes"),
+    ],
+)
+def test_ec2_contract_refuses(ec2_inputs, field, value):
+    ec2_inputs["instance"][field] = value
+    assert _ec2_errors(ec2_inputs)
+
+
+def test_ec2_contract_refuses_windows_on_graviton(ec2_inputs):
+    ec2_inputs["instance"]["os"] = "windows"  # the example is a t4g.micro
+    assert _ec2_errors(ec2_inputs)
+
+
+def test_ec2_example_name_is_what_the_assembly_tool_generates(ec2_inputs):
+    from tools.naming import load
+
+    inst = ec2_inputs["instance"]
+    generated = load().name("ec2_instance", inst["ir_resource_id"], prefix="shop", env="dev")
+    assert generated == inst["name"]
