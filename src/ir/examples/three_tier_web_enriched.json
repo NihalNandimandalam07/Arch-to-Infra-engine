@@ -1,0 +1,552 @@
+{
+  "ir_version": "1.0",
+  "job_id": "job-01example0001",
+  "stage": "enriched",
+  "source": {
+    "diagram_uri": "s3://a2i-artifacts-000000000000/jobs/job-01example0001/input/diagram.png",
+    "diagram_sha256": "3b4c2f5e8a1d7c9b0e6f4a2d8c1b5e7f9a3c6d0b2e4f8a1c7d9b3e5f0a2c4d6e",
+    "media_type": "image/png",
+    "page": 1,
+    "extracted_at": "2026-11-24T15:00:00Z",
+    "extraction_model": "bedrock:<configured-model-id>"
+  },
+  "deployment": {
+    "region": "us-east-1",
+    "environment": "dev",
+    "name_prefix": "shop",
+    "availability_zones": 2,
+    "owner": "platform-team",
+    "tags": {
+      "CostCenter": "1234"
+    }
+  },
+  "groups": [
+    {
+      "id": "aws_region",
+      "kind": "region",
+      "label": "us-east-1"
+    },
+    {
+      "id": "az_a",
+      "kind": "availability_zone",
+      "label": "AZ A",
+      "parent": "aws_region"
+    },
+    {
+      "id": "az_b",
+      "kind": "availability_zone",
+      "label": "AZ B",
+      "parent": "aws_region"
+    }
+  ],
+  "resources": [
+    {
+      "id": "users",
+      "type": "external_actor",
+      "label": "Internet users",
+      "origin": "diagram",
+      "confidence": 0.98,
+      "properties": {
+        "kind": "internet_users"
+      },
+      "evidence": {
+        "bbox": [
+          0.02,
+          0.4,
+          0.06,
+          0.1
+        ],
+        "text": "Users"
+      }
+    },
+    {
+      "id": "vpc_main",
+      "type": "vpc",
+      "label": "VPC 10.0.0.0/16",
+      "origin": "diagram",
+      "confidence": 0.95,
+      "parent": "aws_region",
+      "properties": {
+        "cidr": "10.0.0.0/16"
+      },
+      "evidence": {
+        "bbox": [
+          0.15,
+          0.1,
+          0.8,
+          0.8
+        ],
+        "text": "VPC 10.0.0.0/16"
+      }
+    },
+    {
+      "id": "igw",
+      "type": "internet_gateway",
+      "label": "Internet Gateway",
+      "origin": "diagram",
+      "confidence": 0.93,
+      "parent": "vpc_main",
+      "properties": {}
+    },
+    {
+      "id": "subnet_public_a",
+      "type": "subnet",
+      "label": "Public subnet A",
+      "origin": "diagram",
+      "confidence": 0.9,
+      "parent": "vpc_main",
+      "groups": [
+        "az_a"
+      ],
+      "properties": {
+        "tier": "public",
+        "cidr": "10.0.0.0/24",
+        "availability_zone": "us-east-1a"
+      }
+    },
+    {
+      "id": "subnet_app_a",
+      "type": "subnet",
+      "label": "Private app subnet A",
+      "origin": "diagram",
+      "confidence": 0.88,
+      "parent": "vpc_main",
+      "groups": [
+        "az_a"
+      ],
+      "properties": {
+        "tier": "private_app",
+        "cidr": "10.0.10.0/24",
+        "availability_zone": "us-east-1a"
+      }
+    },
+    {
+      "id": "subnet_data_a",
+      "type": "subnet",
+      "label": "Private data subnet A",
+      "origin": "diagram",
+      "confidence": 0.88,
+      "parent": "vpc_main",
+      "groups": [
+        "az_a"
+      ],
+      "properties": {
+        "tier": "private_data",
+        "cidr": "10.0.20.0/24",
+        "availability_zone": "us-east-1a"
+      }
+    },
+    {
+      "id": "nat_a",
+      "type": "nat_gateway",
+      "label": "NAT Gateway",
+      "origin": "diagram",
+      "confidence": 0.85,
+      "parent": "subnet_public_a",
+      "properties": {}
+    },
+    {
+      "id": "alb_web",
+      "type": "alb",
+      "label": "Application Load Balancer",
+      "origin": "diagram",
+      "confidence": 0.96,
+      "parent": "vpc_main",
+      "properties": {
+        "scheme": "internet-facing",
+        "listeners": [
+          {
+            "port": 443,
+            "protocol": "HTTPS"
+          }
+        ]
+      }
+    },
+    {
+      "id": "asg_app",
+      "type": "autoscaling_group",
+      "label": "App servers (Auto Scaling)",
+      "origin": "diagram",
+      "confidence": 0.82,
+      "parent": "subnet_app_a",
+      "properties": {
+        "instance_type": "t3.medium",
+        "min_size": 2,
+        "max_size": 4,
+        "os": "amazon-linux-2023",
+        "desired_capacity": 2
+      },
+      "evidence": {
+        "bbox": [
+          0.45,
+          0.35,
+          0.12,
+          0.2
+        ],
+        "text": "EC2 Auto Scaling t3.medium"
+      }
+    },
+    {
+      "id": "rds_main",
+      "type": "rds_instance",
+      "label": "Amazon RDS PostgreSQL",
+      "origin": "diagram",
+      "confidence": 0.9,
+      "parent": "subnet_data_a",
+      "properties": {
+        "engine": "postgres",
+        "multi_az": true
+      }
+    },
+    {
+      "id": "s3_assets",
+      "type": "s3_bucket",
+      "label": "Static assets",
+      "origin": "diagram",
+      "confidence": 0.8,
+      "parent": "aws_region",
+      "properties": {
+        "purpose": "static_assets"
+      }
+    },
+    {
+      "id": "subnet_public_b",
+      "type": "subnet",
+      "label": "Public subnet B",
+      "origin": "engineer",
+      "confidence": 1.0,
+      "parent": "vpc_main",
+      "properties": {
+        "tier": "public",
+        "cidr": "10.0.1.0/24",
+        "availability_zone": "us-east-1b"
+      },
+      "groups": [
+        "az_b"
+      ]
+    },
+    {
+      "id": "subnet_app_b",
+      "type": "subnet",
+      "label": "Private app subnet B",
+      "origin": "engineer",
+      "confidence": 1.0,
+      "parent": "vpc_main",
+      "properties": {
+        "tier": "private_app",
+        "cidr": "10.0.11.0/24",
+        "availability_zone": "us-east-1b"
+      },
+      "groups": [
+        "az_b"
+      ]
+    },
+    {
+      "id": "subnet_data_b",
+      "type": "subnet",
+      "label": "Private data subnet B",
+      "origin": "engineer",
+      "confidence": 1.0,
+      "parent": "vpc_main",
+      "properties": {
+        "tier": "private_data",
+        "cidr": "10.0.21.0/24",
+        "availability_zone": "us-east-1b"
+      },
+      "groups": [
+        "az_b"
+      ]
+    },
+    {
+      "id": "nat_b",
+      "type": "nat_gateway",
+      "label": "NAT Gateway B",
+      "origin": "inferred",
+      "confidence": 0.9,
+      "properties": {},
+      "rationale": "One NAT gateway per zone so app servers in AZ B keep internet access if AZ A fails.",
+      "parent": "subnet_public_b"
+    },
+    {
+      "id": "sg_alb",
+      "type": "security_group",
+      "label": "Web load balancer",
+      "origin": "inferred",
+      "confidence": 0.9,
+      "properties": {
+        "attached_to": [
+          "alb_web"
+        ],
+        "ingress": [
+          {
+            "from_cidr": "0.0.0.0/0",
+            "port": 443,
+            "protocol": "tcp",
+            "derived_from_link": "l_users_alb"
+          }
+        ]
+      },
+      "rationale": "The load balancer needs a security group; HTTPS from internet users (l_users_alb).",
+      "parent": "vpc_main"
+    },
+    {
+      "id": "sg_app",
+      "type": "security_group",
+      "label": "App servers",
+      "origin": "inferred",
+      "confidence": 0.9,
+      "properties": {
+        "attached_to": [
+          "asg_app"
+        ],
+        "ingress": [
+          {
+            "from_resource": "sg_alb",
+            "port": 8080,
+            "protocol": "tcp",
+            "derived_from_link": "l_alb_app"
+          }
+        ]
+      },
+      "rationale": "App servers accept traffic from the load balancer only (l_alb_app).",
+      "parent": "vpc_main"
+    },
+    {
+      "id": "sg_db",
+      "type": "security_group",
+      "label": "PostgreSQL database",
+      "origin": "inferred",
+      "confidence": 0.9,
+      "properties": {
+        "attached_to": [
+          "rds_main"
+        ],
+        "ingress": [
+          {
+            "from_resource": "sg_app",
+            "port": 5432,
+            "protocol": "tcp",
+            "derived_from_link": "l_app_db"
+          }
+        ]
+      },
+      "rationale": "The database accepts connections from the app servers only (l_app_db).",
+      "parent": "vpc_main"
+    },
+    {
+      "id": "role_app",
+      "type": "iam_role",
+      "label": "App server role",
+      "origin": "inferred",
+      "confidence": 0.9,
+      "properties": {
+        "assumed_by": "ec2",
+        "attached_to": [
+          "asg_app"
+        ],
+        "access": [
+          {
+            "target": "s3_assets",
+            "level": "read_write"
+          }
+        ]
+      },
+      "rationale": "App servers read and write the assets bucket (l_app_s3) and need SSM access."
+    },
+    {
+      "id": "role_rds_monitoring",
+      "type": "iam_role",
+      "label": "RDS enhanced monitoring role",
+      "origin": "inferred",
+      "confidence": 0.9,
+      "properties": {
+        "assumed_by": "rds_monitoring",
+        "attached_to": [
+          "rds_main"
+        ]
+      },
+      "rationale": "The standard requires RDS enhanced monitoring, which needs this role."
+    },
+    {
+      "id": "kms_data",
+      "type": "kms_key",
+      "label": "Data key",
+      "origin": "inferred",
+      "confidence": 0.9,
+      "properties": {
+        "encrypts": [
+          "rds_main",
+          "s3_assets",
+          "asg_app"
+        ]
+      },
+      "rationale": "The standard requires customer-managed KMS encryption for databases, buckets and disks."
+    },
+    {
+      "id": "kms_logs",
+      "type": "kms_key",
+      "label": "Logs key",
+      "origin": "inferred",
+      "confidence": 0.9,
+      "properties": {
+        "encrypts": [
+          "log_app",
+          "vpc_main"
+        ]
+      },
+      "rationale": "Log groups (app logs, VPC flow logs) are encrypted with their own key."
+    },
+    {
+      "id": "s3_logs",
+      "type": "s3_bucket",
+      "label": "Access logs",
+      "origin": "inferred",
+      "confidence": 0.9,
+      "properties": {
+        "purpose": "logs"
+      },
+      "rationale": "The standard requires access logs for the load balancer and the assets bucket."
+    },
+    {
+      "id": "log_app",
+      "type": "cloudwatch_log_group",
+      "label": "App server logs",
+      "origin": "inferred",
+      "confidence": 0.9,
+      "properties": {
+        "source": "asg_app",
+        "retention_days": 90
+      },
+      "rationale": "App servers send their logs to CloudWatch."
+    },
+    {
+      "id": "alarm_app_cpu",
+      "type": "cloudwatch_alarm",
+      "label": "App servers CPU high",
+      "origin": "inferred",
+      "confidence": 0.9,
+      "properties": {
+        "target": "asg_app",
+        "metric": "CPUUtilization",
+        "threshold": 80
+      },
+      "rationale": "Alert when app servers are overloaded."
+    },
+    {
+      "id": "alarm_app_unhealthy",
+      "type": "cloudwatch_alarm",
+      "label": "No healthy app servers",
+      "origin": "inferred",
+      "confidence": 0.9,
+      "properties": {
+        "target": "asg_app",
+        "metric": "HealthyHostCount",
+        "threshold": 1
+      },
+      "rationale": "Alert when the site is down."
+    },
+    {
+      "id": "alarm_web_5xx",
+      "type": "cloudwatch_alarm",
+      "label": "Load balancer 5xx errors",
+      "origin": "inferred",
+      "confidence": 0.9,
+      "properties": {
+        "target": "alb_web",
+        "metric": "HTTPCode_ELB_5XX_Count",
+        "threshold": 10
+      },
+      "rationale": "Alert on load balancer server errors."
+    },
+    {
+      "id": "alarm_db_storage",
+      "type": "cloudwatch_alarm",
+      "label": "Database storage low",
+      "origin": "inferred",
+      "confidence": 0.9,
+      "properties": {
+        "target": "rds_main",
+        "metric": "FreeStorageSpace",
+        "threshold": 2147483648
+      },
+      "rationale": "Alert before the database runs out of storage."
+    }
+  ],
+  "links": [
+    {
+      "id": "l_users_alb",
+      "from": "users",
+      "to": "alb_web",
+      "kind": "traffic",
+      "protocol": "https",
+      "port": 443,
+      "origin": "diagram",
+      "confidence": 0.95
+    },
+    {
+      "id": "l_alb_app",
+      "from": "alb_web",
+      "to": "asg_app",
+      "kind": "traffic",
+      "protocol": "http",
+      "port": 8080,
+      "origin": "diagram",
+      "confidence": 0.75,
+      "label": "8080"
+    },
+    {
+      "id": "l_app_db",
+      "from": "asg_app",
+      "to": "rds_main",
+      "kind": "data",
+      "protocol": "postgres",
+      "port": 5432,
+      "origin": "diagram",
+      "confidence": 0.9
+    },
+    {
+      "id": "l_app_s3",
+      "from": "asg_app",
+      "to": "s3_assets",
+      "kind": "data",
+      "protocol": "https",
+      "origin": "diagram",
+      "confidence": 0.7
+    }
+  ],
+  "questions": [
+    {
+      "id": "q_unknown_1",
+      "severity": "blocking",
+      "related_ids": [
+        "unknown_1"
+      ],
+      "text": "An icon labelled 'cache' in the app tier was not recognized. ElastiCache is not in PoC scope. Remove it, or confirm it is part of the app servers?",
+      "options": [
+        "Remove",
+        "Part of app servers",
+        "Keep as out-of-scope note"
+      ],
+      "answer": "Remove",
+      "answered_by": "reviewer@example.com"
+    },
+    {
+      "id": "q_az_b",
+      "severity": "advisory",
+      "related_ids": [
+        "subnet_public_a",
+        "subnet_app_a",
+        "subnet_data_a"
+      ],
+      "text": "Only AZ A subnets are drawn, but deployment requests 2 AZs. Mirror the subnets into AZ B?",
+      "suggested_answer": "Yes, mirror subnets into us-east-1b with CIDRs 10.0.1.0/24, 10.0.11.0/24, 10.0.21.0/24",
+      "answer": "Yes",
+      "answered_by": "reviewer@example.com"
+    }
+  ],
+  "review": {
+    "reviewed_by": "reviewer@example.com",
+    "reviewed_at": "2026-11-25T10:00:00Z",
+    "changes_summary": "Removed the unrecognized cache icon; mirrored subnets into AZ B; app servers start with 2."
+  }
+}
