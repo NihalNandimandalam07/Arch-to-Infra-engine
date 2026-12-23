@@ -1,0 +1,21 @@
+{{ header }}
+
+{% if not variables %}
+# This deployment needs no values from the operator.
+{% endif %}
+{% for v in variables %}
+{% if not loop.first %}
+
+{% endif %}
+variable "{{ v.name }}" {
+  description = {{ v.description }}
+  type        = string
+{% if v.condition %}
+
+  validation {
+    condition     = {{ v.condition }}
+    error_message = {{ v.error_message }}
+  }
+{% endif %}
+}
+{% endfor %}

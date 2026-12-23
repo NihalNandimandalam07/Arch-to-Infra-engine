@@ -1,0 +1,14 @@
+{{ header }}
+
+{% if not outputs %}
+# No outputs.
+{% endif %}
+{% for o in outputs %}
+{% if not loop.first %}
+
+{% endif %}
+output "{{ o.name }}" {
+  description = {{ o.description }}
+  value       = {{ o.value }}
+}
+{% endfor %}

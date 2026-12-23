@@ -1,0 +1,15 @@
+{{ header }}
+
+{% for m in modules %}
+{% if not loop.first %}
+
+{% endif %}
+# {{ m.comment }}
+module "{{ m.key }}" {
+  source = {{ m.source }}
+
+{% for line in m.body %}
+{{ line }}
+{% endfor %}
+}
+{% endfor %}

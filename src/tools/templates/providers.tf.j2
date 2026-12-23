@@ -1,0 +1,15 @@
+{{ header }}
+
+# Every module tags its own resources. default_tags is a safety net for anything a module
+# misses; the values are the same, so they never show as a change.
+provider "aws" {
+  region = {{ region }}
+
+  default_tags {
+    tags = {
+{% for line in tags %}
+{{ line }}
+{% endfor %}
+    }
+  }
+}
