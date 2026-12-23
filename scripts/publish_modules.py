@@ -19,6 +19,11 @@ Nothing is uploaded unless every module passes its checks and no published versi
     # Publish:
     uv run scripts/publish_modules.py --bucket "$BUCKET"
 
+    # Publish, then sync the module Knowledge Base and wait for it (infra/kb.tf):
+    uv run scripts/publish_modules.py --bucket "$BUCKET" \\
+        --kb-id "$(terraform -chdir=infra output -raw kb_id)" \\
+        --data-source-id "$(terraform -chdir=infra output -raw kb_data_source_id)"
+
 --dry-run without --bucket works offline. Credentials come from the usual AWS sources; with
 `aws login` sessions, export them first:
     eval "$(aws configure export-credentials --format env)"; unset AWS_PROFILE
@@ -33,6 +38,7 @@ import io
 import json
 import re
 import sys
+import time
 import zipfile
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -459,17 +465,77 @@ def report(p: Plan, modules: list[Module], dry_run: bool) -> str:
     return "\n".join(lines)
 
 
+# ---- the Knowledge Base sync -------------------------------------------------------------------
+
+
+def sync_knowledge_base(
+    agent: Any,
+    kb_id: str,
+    data_source_id: str,
+    *,
+    timeout_s: int = 900,
+    poll_s: float = 10,
+    sleep: Any = time.sleep,
+) -> dict[str, Any]:
+    """Start an ingestion job for the kb/ documents and wait for it to finish.
+
+    Bedrock compares the documents with what it indexed before, so an unchanged document costs
+    nothing. Raises PublishError if the job fails or any document fails to index.
+    """
+    job = agent.start_ingestion_job(
+        knowledgeBaseId=kb_id,
+        dataSourceId=data_source_id,
+        description="scripts/publish_modules.py",
+    )["ingestionJob"]
+    waited = 0.0
+    while job["status"] in ("STARTING", "IN_PROGRESS", "STOPPING"):
+        if waited >= timeout_s:
+            raise PublishError(
+                f"Knowledge Base sync {job['ingestionJobId']} still {job['status']} after "
+                f"{timeout_s}s; check it in the Bedrock console"
+            )
+        sleep(poll_s)
+        waited += poll_s
+        job = agent.get_ingestion_job(
+            knowledgeBaseId=kb_id, dataSourceId=data_source_id, ingestionJobId=job["ingestionJobId"]
+        )["ingestionJob"]
+    stats = job.get("statistics", {})
+    if job["status"] != "COMPLETE" or stats.get("numberOfDocumentsFailed", 0):
+        reasons = "; ".join(job.get("failureReasons") or [])[:2000]
+        raise PublishError(
+            f"Knowledge Base sync {job['ingestionJobId']} ended {job['status']} with "
+            f"{stats.get('numberOfDocumentsFailed', 0)} failed documents. {reasons}"
+        )
+    return job
+
+
+def sync_report(job: dict[str, Any]) -> str:
+    s = job.get("statistics", {})
+    return (
+        f"Knowledge Base sync {job['ingestionJobId']}: {job['status']}. "
+        f"Scanned {s.get('numberOfDocumentsScanned', 0)}, "
+        f"new {s.get('numberOfNewDocumentsIndexed', 0)}, "
+        f"modified {s.get('numberOfModifiedDocumentsIndexed', 0)}, "
+        f"deleted {s.get('numberOfDocumentsDeleted', 0)}, "
+        f"failed {s.get('numberOfDocumentsFailed', 0)}."
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--bucket", help="registry bucket (terraform output registry_bucket_name)")
     ap.add_argument("--region", default="us-east-1")
     ap.add_argument("--dry-run", action="store_true", help="build and compare; upload nothing")
     ap.add_argument("--out", type=Path, default=DEFAULT_OUT, help="where --dry-run writes files")
+    ap.add_argument("--kb-id", help="also sync this Knowledge Base (terraform output kb_id)")
+    ap.add_argument("--data-source-id", help="its data source (terraform output kb_data_source_id)")
     ap.add_argument("--modules-dir", type=Path, default=MODULES_DIR, help=argparse.SUPPRESS)
     args = ap.parse_args(argv)
 
     if not args.bucket and not args.dry_run:
         ap.error("--bucket is required (or use --dry-run to build offline)")
+    if bool(args.kb_id) != bool(args.data_source_id):
+        ap.error("--kb-id and --data-source-id go together")
 
     now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     try:
@@ -480,12 +546,20 @@ def main(argv: list[str] | None = None) -> int:
         if args.dry_run:
             write_local(p, modules, args.out)
             print(f"\nDry run: nothing uploaded. Files written to {args.out}")
+            if args.kb_id:
+                print("The Knowledge Base would be synced after publishing.")
             return 1 if p.conflicts else 0
         publish(p, registry)
+        print("\nPublished.")
+        if args.kb_id:
+            import boto3
+
+            agent = boto3.client("bedrock-agent", region_name=args.region)
+            print("Syncing the Knowledge Base (this takes about a minute)...")
+            print(sync_report(sync_knowledge_base(agent, args.kb_id, args.data_source_id)))
     except PublishError as e:
         print(f"\nError: {e}", file=sys.stderr)
         return 1
-    print("\nPublished.")
     return 0
 
 

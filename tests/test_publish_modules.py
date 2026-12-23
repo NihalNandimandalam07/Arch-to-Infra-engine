@@ -314,3 +314,71 @@ def test_dry_run_works_offline(modules_dir, tmp_path):
 def test_publishing_needs_a_bucket(modules_dir):
     with pytest.raises(SystemExit):
         pm.main(["--modules-dir", str(modules_dir)])
+
+
+# ---- the Knowledge Base sync -------------------------------------------------------------------
+
+
+class FakeAgent:
+    """Stands in for the bedrock-agent client: returns the given job states in turn."""
+
+    def __init__(self, *states):
+        self.states = list(states)
+        self.started = []
+
+    def _job(self):
+        status, stats, reasons = self.states.pop(0)
+        return {
+            "ingestionJob": {
+                "ingestionJobId": "JOB1",
+                "status": status,
+                "statistics": stats,
+                "failureReasons": reasons,
+            }
+        }
+
+    def start_ingestion_job(self, **kw):
+        self.started.append(kw)
+        return self._job()
+
+    def get_ingestion_job(self, **kw):
+        assert kw == {"knowledgeBaseId": "KB1", "dataSourceId": "DS1", "ingestionJobId": "JOB1"}
+        return self._job()
+
+
+OK_STATS = {"numberOfDocumentsScanned": 10, "numberOfNewDocumentsIndexed": 10}
+
+
+def test_sync_waits_until_the_job_completes():
+    agent = FakeAgent(("STARTING", {}, []), ("IN_PROGRESS", {}, []), ("COMPLETE", OK_STATS, []))
+    job = pm.sync_knowledge_base(agent, "KB1", "DS1", sleep=lambda s: None)
+    assert job["status"] == "COMPLETE"
+    assert agent.started[0]["knowledgeBaseId"] == "KB1"
+    assert agent.started[0]["dataSourceId"] == "DS1"
+    assert "new 10" in pm.sync_report(job) and "failed 0" in pm.sync_report(job)
+
+
+def test_sync_fails_when_any_document_fails():
+    """A job can be COMPLETE with every document failed (the console trial's KMS error)."""
+    agent = FakeAgent(
+        ("COMPLETE", {"numberOfDocumentsFailed": 10}, ["not authorized to perform: kms:Decrypt"])
+    )
+    with pytest.raises(pm.PublishError, match="10 failed documents.*kms:Decrypt"):
+        pm.sync_knowledge_base(agent, "KB1", "DS1", sleep=lambda s: None)
+
+
+def test_sync_fails_when_the_job_fails():
+    agent = FakeAgent(("STARTING", {}, []), ("FAILED", {}, ["boom"]))
+    with pytest.raises(pm.PublishError, match="ended FAILED"):
+        pm.sync_knowledge_base(agent, "KB1", "DS1", sleep=lambda s: None)
+
+
+def test_sync_gives_up_after_the_timeout():
+    agent = FakeAgent(*[("IN_PROGRESS", {}, [])] * 5)
+    with pytest.raises(pm.PublishError, match="still IN_PROGRESS"):
+        pm.sync_knowledge_base(agent, "KB1", "DS1", timeout_s=20, poll_s=10, sleep=lambda s: None)
+
+
+def test_kb_id_and_data_source_id_go_together(modules_dir):
+    with pytest.raises(SystemExit):
+        pm.main(["--dry-run", "--kb-id", "KB1", "--modules-dir", str(modules_dir)])
