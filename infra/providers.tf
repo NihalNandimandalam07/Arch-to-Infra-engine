@@ -9,6 +9,13 @@ provider "aws" {
       ManagedBy = "terraform"
     })
   }
+
+  # The organisation's tagging automation adds these to some resources after creation (first
+  # seen on the Bedrock Knowledge Base, 2026-12-23). They're governance tags we don't own, so
+  # Terraform leaves them alone instead of removing them on every apply.
+  ignore_tags {
+    keys = ["CreatedBy", "CreatedDate", "PrincipalId"]
+  }
 }
 
 data "aws_caller_identity" "current" {}

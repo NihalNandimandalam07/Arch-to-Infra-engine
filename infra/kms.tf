@@ -41,6 +41,36 @@ data "aws_iam_policy_document" "engine_key" {
       values   = ["arn:${data.aws_partition.current.partition}:logs:${var.region}:${local.account_id}:log-group:*"]
     }
   }
+
+  # S3 Vectors maintains and optimises indexes in the background as its own service principal,
+  # so it needs Decrypt directly, limited to this account's vector buckets (kb.tf).
+  statement {
+    sid       = "AllowS3VectorsIndexing"
+    effect    = "Allow"
+    actions   = ["kms:Decrypt"]
+    resources = ["*"]
+
+    principals {
+      type        = "Service"
+      identifiers = ["indexing.s3vectors.amazonaws.com"]
+    }
+
+    condition {
+      test     = "ArnLike"
+      variable = "aws:SourceArn"
+      values   = ["arn:${data.aws_partition.current.partition}:s3vectors:${var.region}:${local.account_id}:bucket/*"]
+    }
+    condition {
+      test     = "StringEquals"
+      variable = "aws:SourceAccount"
+      values   = [local.account_id]
+    }
+    condition {
+      test     = "ForAnyValue:StringEquals"
+      variable = "kms:EncryptionContextKeys"
+      values   = ["aws:s3vectors:arn", "aws:s3vectors:resource-id"]
+    }
+  }
 }
 
 resource "aws_kms_key" "engine" {
