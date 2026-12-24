@@ -29,3 +29,17 @@ uv run ruff format .     # format
 ```
 
 The engine is deployed to **us-east-1**, and the region is set explicitly in code. For ad-hoc CLI commands, run `export AWS_REGION=us-east-1`.
+
+## Generate Terraform from an enriched IR
+
+`scripts/generate.py` runs the six generation tools and the Assembly tool on an enriched IR. It writes the Terraform folder, then runs `terraform init -backend=false` and `terraform validate` in it. Nothing is planned or applied. AWS is only read: the registry index and the module zips.
+
+```bash
+eval "$(aws configure export-credentials --format env)"; unset AWS_PROFILE   # after `aws login`
+uv run scripts/generate.py --ir src/ir/examples/three_tier_web_enriched.json
+```
+
+- **Output:** goes to `build/terraform/<job_id>/`, which git ignores. To overwrite an earlier generation there, add `--replace`.
+- **Other options:** `--account`, `--certificate-arn`, `--alarm-topic`, `--pin MODULE=VERSION`, `--registry-file` (offline) and `--skip-check`. Run with `--help` for details.
+- **Exit status:** 0 means done, 1 means the generation was refused (the reasons are listed), and 2 means the Terraform check failed.
+- **Real Terraform check in the tests:** `A2I_TERRAFORM_TESTS=1 uv run pytest tests/test_runner.py` runs the real `terraform validate`, using the local `modules/` folders.
