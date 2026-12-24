@@ -243,7 +243,15 @@ Security-policy concerns, such as `0.0.0.0/0` ingress or unencrypted storage, ar
 
 ## 8. Agents (AgentCore Runtime, Strands)
 
-**Model:** Claude Sonnet 5 through the Anthropic Messages API on Bedrock (D9). It is set per stage in config (Terraform `extraction_model_id`, later an agent model setting) rather than hard-coded. Code avoids features that differ between model generations: it doesn't force `tool_choice`, doesn't prefill the assistant turn, and uses adaptive thinking with an explicit effort level. Each agent gets a small system prompt, a narrow tool set and a JSON output contract (enforced with structured output plus schema validation).
+**Model:** Claude Sonnet 5 through the Anthropic Messages API on Bedrock (D9). It is set per stage in config (Terraform `extraction_model_id`, later an agent model setting) rather than hard-coded. Code avoids features that differ between model generations: it doesn't force `tool_choice`, doesn't prefill the assistant turn, and uses adaptive thinking with an explicit effort level. Each agent gets a small system prompt, a narrow tool set and a JSON output contract.
+
+**How the agents are built (`src/agents/`):**
+- **Model:** Strands' `AnthropicModel` is given an `AsyncAnthropicBedrockMantle` client, so agents call Claude the same way extraction does. Each request uses adaptive thinking, the agent's effort level and prompt caching (system prompt and tools).
+- **Output contract:** a **submit tool** whose input schema is the contract. An answer that fails the schema or the agent's own checks goes back to the model with every problem listed, up to 3 times. An accepted answer ends the run at once.
+- **Tools:** model input is checked against each tool's schema, and every tool call is counted against a per-run limit.
+- **Data and context:** diagram-derived data goes into the prompt as delimited, escaped data blocks. Context management is off, so the IR never drops out of the conversation.
+- **Run records:** every run's tokens, tool calls and rejected answers are saved as `runs/<agent>-<n>.json`.
+- **Tests** use a scripted stand-in model, with no AWS access and no cost.
 
 ### 8.1 Central AI Orchestrator
 
