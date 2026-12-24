@@ -276,6 +276,20 @@ Security-policy concerns, such as `0.0.0.0/0` ingress or unencrypted storage, ar
 | **3. Standards & Risk** | enriched IR, dependencies | `list_policies`, `read_policy` (OPA library metadata and Rego) | `analysis/standards.json`: per-resource required settings (e.g. `rds.storage_encrypted = true`), findings (pass / auto-remediated / risk) and a risk register |
 | **4. Terraform Generation** | enriched IR, dependencies, standards constraints | the **7 tools** (§9) | `terraform/attempt-<n>/*.tf` plus `generation.json` (which tool produced which module call, and why) |
 
+**How agents 1 and 2 are checked (`src/agents/architecture.py`, `src/agents/requirements.py`).**
+
+*Agent 1:* code checks that every id in its analysis exists in the IR and that every resource is placed in a tier.
+
+*Agent 2* only *proposes* additions: `inferred` resources with a rationale, advisory questions, and notes. Code decides whether they are accepted:
+- The proposal is merged into the reviewed IR. Nothing already there can change.
+- Only supporting types may be added: subnets, gateways, security groups, roles, keys, logs buckets, log groups and alarms. Servers, databases and load balancers can never be added.
+- Regional resources may not be given a containing parent.
+- The merged IR must pass the validator at stage `enriched`.
+- The six generation tools and Assembly are dry-run on it. Any blocking problem rejects the proposal.
+- **NAT rule:** in prod, every zone with private app subnets needs its own NAT gateway. In dev and test, a shared NAT gateway is accepted only together with an advisory question about it, so a person decides.
+
+The agent tries proposals with `check_enrichment` before it submits. `analysis/dependencies.json` (the module per resource, the call graph and the build order) comes from the accepted dry run.
+
 **Conflicts with standards.** If the diagram contradicts a policy (e.g. an RDS instance drawn in a public subnet), the Standards agent does **not** silently change the architecture:
 - if a secure default exists in the module (e.g. encryption), it's applied and reported as `auto_remediated`;
 - if fixing it would change the topology, it's raised as a `risk` and shown prominently in the approval email.
