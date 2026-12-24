@@ -290,6 +290,14 @@ Security-policy concerns, such as `0.0.0.0/0` ingress or unencrypted storage, ar
 
 The agent tries proposals with `check_enrichment` before it submits. `analysis/dependencies.json` (the module per resource, the call graph and the build order) comes from the accepted dry run.
 
+**How agent 3 is checked (`src/agents/standards.py`).** Agent 3 reports on the starter policy library (`policies/`, 15 Rego policies, see `policies/README.md`). It gives one finding per policy and applicable resource: `pass`, `auto_remediated`, `risk` or `not_applicable`. Code checks:
+- **Coverage:** every policy/resource pair has exactly one finding.
+- **Ids and types:** every id exists, and each policy is only applied to resource types it covers.
+- **Risk register:** every `risk` finding has a register entry, and every entry has a `risk` finding.
+- **Facts code can decide:** a database or server drawn in a public subnet must be a `risk`.
+
+The report is saved with the SHA-256 of each policy it used.
+
 **Conflicts with standards.** If the diagram contradicts a policy (e.g. an RDS instance drawn in a public subnet), the Standards agent does **not** silently change the architecture:
 - if a secure default exists in the module (e.g. encryption), it's applied and reported as `auto_remediated`;
 - if fixing it would change the topology, it's raised as a `risk` and shown prominently in the approval email.
@@ -338,7 +346,7 @@ The CodeBuild project (`src/validation/buildspec.yml`) uses an image with pinned
 1. `terraform init` (module sources from the registry bucket) → `fmt -check` → `validate`.
 2. `terraform plan -out=tfplan` using a dedicated **plan role** (ReadOnlyAccess plus registry read). It cannot apply. The state backend is local and ephemeral.
 3. `terraform show -json tfplan > plan.json`.
-4. `conftest test plan.json -p policies/`, using the same Rego the Standards agent read.
+4. `opa eval -d policies -i plan.json data.a2i.main` (`tools.policies.evaluate`), using the same Rego the Standards agent read. `violations` fail the step; `warnings` are things only known at apply and are shown in the report.
 5. `tflint --recursive` and `checkov -d . --framework terraform`, with a pinned checkov skip-list in `policies/checkov.yaml`.
 6. Every result is normalized into `validation/attempt-<n>/report.json`: `{passed, errors: [{source, rule_id, resource, file, line, message}]}`.
 
