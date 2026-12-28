@@ -255,17 +255,33 @@ Security-policy concerns, such as `0.0.0.0/0` ingress or unencrypted storage, ar
 
 ### 8.1 Central AI Orchestrator
 
-- **Input:** `{job_id, mode: generate|repair, attempt, errors[]}`.
-- **Behavior in `generate` mode:** runs agents 1 to 4 in order. Each agent's output is validated before the next agent starts.
-- **Behavior in `repair` mode:** classifies each validation error and re-runs only the agents it affects:
+The orchestrator is itself a Claude agent (`src/agents/orchestrator.py`) whose tools are the 4 agents ("agents as tools"), plus `validate_terraform`, read-only `read_artifact` / `list_artifacts`, and `submit_job_report`. Claude decides what to run next and, when an attempt fails, whether a repair can work and what the Requirements agent should change.
 
-  | Error type | Agents re-run |
+- **Input:** `{job_id, mode: generate|repair, attempt, errors[]}`. Locally, `scripts/run_job.py` runs a whole job in one call.
+- **Generate:** agents 1 to 4 in order, then `validate_terraform`. Each agent's output is validated before the next agent starts.
+- **Repair:** the Terraform is made by deterministic tools from the enriched IR. The same IR always gives the same Terraform, so re-running Generation (or Standards) alone can never fix a failure. Every repair is therefore a new enriched IR:
+  - **Requirements** re-runs, and automatically receives the failed attempt's errors (or the blocking problems), its own previous additions, and the orchestrator's `guidance`;
+  - **Standards** re-checks the new IR, and receives the plan's policy violations;
+  - **Generation** makes attempt n+1, then `validate_terraform` checks it.
+- **Claude's judgement** decides whether to repair or stop:
+
+  | Failure | Decision |
   |---|---|
-  | HCL or plan error | Generation |
-  | Policy or checkov failure | Standards, then Generation |
-  | Missing dependency | Requirements, then Generation |
+  | Missing supporting resource; a policy violation caused by one; blocking problems Generation attributes to `requirements` | repair |
+  | Credentials, network or a missing program | stop: `failed` |
+  | Blocking problems attributed to the `engineer` or the `engine`; a violation caused by the drawn design; invalid HCL from the tools | stop: `needs_attention` |
 
-- **Never edits files directly.** Its only tools are the 4 agents plus `read_artifact` and `write_artifact`, scoped to `jobs/<job_id>/`.
+- **Code enforces the rules Claude may not break:**
+  - the order: each agent needs its inputs;
+  - Standards re-checks after every change of the enriched IR, before Generation runs again;
+  - at most 3 attempts;
+  - no new attempt from an unchanged enriched IR (compared by SHA-256);
+  - each attempt is validated before the next;
+  - a per-agent run limit;
+  - the reported status must match what happened: `succeeded` only if the last attempt passed, and `failed` only if something couldn't run.
+- **Its tools run one at a time** (Strands' sequential executor), so two agents never run together.
+- **Never edits files.** Every artifact is written by an agent or the validation step. Earlier versions of re-run outputs are kept in `ir/history/` and `analysis/history/`, and every attempt has its own folders.
+- **The job report** goes to `runs/job.json`: status, summary, next steps, every attempt, every agent run with its tokens, and the event log.
 
 ### 8.2 Agent contracts
 
@@ -274,7 +290,7 @@ Security-policy concerns, such as `0.0.0.0/0` ingress or unencrypted storage, ar
 | **1. Architecture Analysis** | `ir/reviewed.json` | none (pure reasoning) | `analysis/architecture.json`: detected pattern (e.g. 3-tier web), tiers, request/data flows, trust boundaries, assumptions |
 | **2. Requirements & Dependency** | reviewed IR, architecture analysis, deployment params | `kb_search` (Module KB), `registry_lookup` | `ir/enriched.json` (adds `inferred` resources with rationale) and `analysis/dependencies.json` (dependency DAG, build order, module selected per resource) |
 | **3. Standards & Risk** | enriched IR, dependencies | `list_policies`, `read_policy` (OPA library metadata and Rego) | `analysis/standards.json`: per-resource required settings (e.g. `rds.storage_encrypted = true`), findings (pass / auto-remediated / risk) and a risk register |
-| **4. Terraform Generation** | enriched IR, dependencies, standards constraints | the **7 tools** (§9) | `terraform/attempt-<n>/*.tf` plus `generation.json` (which tool produced which module call, and why) |
+| **4. Terraform Generation** | enriched IR, dependencies, standards report | the **7 tools** (§9) | `terraform/attempt-<n>/*.tf` plus `generation.json` (which tool produced which module call, and why), and `analysis/generation/attempt-<n>.json` |
 
 **How agents 1 and 2 are checked (`src/agents/architecture.py`, `src/agents/requirements.py`).**
 
@@ -297,6 +313,8 @@ The agent tries proposals with `check_enrichment` before it submits. `analysis/d
 - **Facts code can decide:** a database or server drawn in a public subnet must be a `risk`.
 
 The report is saved with the SHA-256 of each policy it used.
+
+**How agent 4 is checked (`src/agents/generation.py`).** The 7 tools read the job's stored enriched IR themselves. The model chooses when to call them, never what they read, so the Terraform is exactly what the deterministic tools make. Claude reads the decisions and warnings and summarises them for the approver. If generation is blocked, it explains every blocking problem (by id) and names who must fix it: `requirements`, `engineer` or `engine`. Code checks that all 7 tools were called, that the outcome matches what Assembly did, and that every blocking problem is explained exactly once.
 
 **Conflicts with standards.** If the diagram contradicts a policy (e.g. an RDS instance drawn in a public subnet), the Standards agent does **not** silently change the architecture:
 - if a secure default exists in the module (e.g. encryption), it's applied and reported as `auto_remediated`;
@@ -350,8 +368,21 @@ The CodeBuild project (`src/validation/buildspec.yml`) uses an image with pinned
 5. `tflint --recursive` and `checkov -d . --framework terraform`, with a pinned checkov skip-list in `policies/checkov.yaml`.
 6. Every result is normalized into `validation/attempt-<n>/report.json`: `{passed, errors: [{source, rule_id, resource, file, line, message}]}`.
 
+**Running it locally:** `src/tools/validation.py` runs the same checks on your machine (`scripts/run_job.py`): steps 1, and with `--plan` steps 2–4. It doesn't yet run `fmt -check`, tflint or checkov. Errors are categorized for the orchestrator:
+
+| Category | Meaning |
+|---|---|
+| `hcl` | the Terraform doesn't parse or validate |
+| `dependency` | an undeclared module or unknown output |
+| `plan` | the plan rejected a value |
+| `policy` | a policy violation |
+| `environment` | credentials, network or a missing program |
+
+The plan needs a value for each variable the attempt declares. If no `certificate_arn` is given, a placeholder ARN is used and recorded in the report, so the plan is never mistaken for the real deployment.
+
 Repair rules:
 - At most **3 attempts**. Each attempt is a separate `terraform/attempt-<n>/` folder, so the whole history is kept as evidence.
+- Every repair goes through the Requirements agent (§8.1), because the Terraform only changes when the enriched IR does.
 - After 3 failures the job becomes `NEEDS_ATTENTION` and an email is sent with the final report.
 
 ---

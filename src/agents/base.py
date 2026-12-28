@@ -24,6 +24,7 @@ from dataclasses import asdict, dataclass, field
 from typing import Any
 
 from strands import Agent
+from strands.tools.executors import SequentialToolExecutor
 from strands.types.exceptions import (
     ContextWindowOverflowException,
     MaxTokensReachedException,
@@ -88,10 +89,13 @@ def run_agent(
     submit: SubmitTool,
     tools: Sequence[Any] = (),
     model: Any = None,
+    sequential: bool = False,
 ) -> AgentRun:
     """Run one agent until it submits an accepted answer. Raises AgentError otherwise.
 
     `model` is for tests (agents.testing.ScriptedModel); default is Claude on Bedrock.
+    `sequential` runs the tools of one model turn one after another instead of together (the
+    orchestrator: its tools are whole agents, which must never run at the same time).
     """
     state = RunState(max_tool_calls=settings.max_tool_calls)
     agent = Agent(
@@ -101,6 +105,7 @@ def run_agent(
         callback_handler=None,  # no printing
         context_manager=False,  # no trimming or summarising: the IR never drops out
         name=settings.agent,
+        tool_executor=SequentialToolExecutor() if sequential else None,
     )
     run = AgentRun(settings.agent, settings.model_id, settings.effort)
     start = time.monotonic()

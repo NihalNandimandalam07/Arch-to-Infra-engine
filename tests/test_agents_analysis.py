@@ -372,3 +372,22 @@ def test_requirements_needs_the_architecture_analysis(store, registry):
 
     with pytest.raises(ArtifactError, match="analysis/architecture.json doesn't exist"):
         run_requirements(store, registry=registry, context=CONTEXT, model=ScriptedModel([]))
+
+
+def test_a_repair_run_sees_the_errors_and_its_previous_additions(analysed, additions, registry):
+    first = ScriptedModel([[use("submit_enrichment", answer(additions))]])
+    run_requirements(analysed, registry=registry, context=CONTEXT, model=first)
+    assert "<repair_feedback>" not in first.requests[0]["messages"][0]["content"][0]["text"]
+
+    again = ScriptedModel([[use("submit_enrichment", answer(additions))]])
+    feedback = ["[policy] policy: NET-002 module.vpc_main.aws_vpc.this: flow logs are off"]
+    run_requirements(analysed, registry=registry, context=CONTEXT, model=again,
+                     overwrite=True, feedback=feedback)  # fmt: skip
+    prompt = again.requests[0]["messages"][0]["content"][0]["text"]
+    assert "This is a repair run" in prompt
+    block = prompt.split("<repair_feedback>\n", 1)[1].split("\n</repair_feedback>", 1)[0]
+    repair = json.loads(block)
+    assert repair["errors"] == feedback
+    previous = {r["id"] for r in repair["previous_additions"]["resources"]}
+    assert previous == {r["id"] for r in additions}
+    assert analysed.exists("runs/requirements-2.json")

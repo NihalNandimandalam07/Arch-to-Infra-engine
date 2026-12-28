@@ -43,3 +43,23 @@ uv run scripts/generate.py --ir src/ir/examples/three_tier_web_enriched.json
 - **Other options:** `--account`, `--certificate-arn`, `--alarm-topic`, `--pin MODULE=VERSION`, `--registry-file` (offline) and `--skip-check`. Run with `--help` for details.
 - **Exit status:** 0 means done, 1 means the generation was refused (the reasons are listed), and 2 means the Terraform check failed.
 - **Real Terraform check in the tests:** `A2I_TERRAFORM_TESTS=1 uv run pytest tests/test_runner.py` runs the real `terraform validate`, using the local `modules/` folders.
+
+## Run a whole job with the agents
+
+`scripts/run_job.py` runs the AI orchestrator on a reviewed IR. Claude calls the four agents in turn (Architecture, Requirements, Standards, Generation), then checks the Terraform. If an attempt fails, it repairs it through the Requirements agent, up to 3 attempts in total. Nothing is created in AWS: the command calls Claude on Bedrock (roughly a dollar or two per job) and reads AWS.
+
+```bash
+eval "$(aws configure export-credentials --format env)"; unset AWS_PROFILE; export AWS_REGION=us-east-1
+uv run scripts/run_job.py --ir src/ir/examples/three_tier_web_reviewed.json --plan
+```
+
+- **Checks:** `terraform init` and `validate`. With `--plan`, also a read-only `terraform plan` and the 15 policies in `policies/` on the plan. If you give no `--certificate-arn`, the plan uses a placeholder certificate and the report says so.
+- **Output:** everything goes to `build/jobs/<job_id>/`, which git ignores:
+  - `ir/` and `analysis/`: the agents' outputs, with earlier versions in `history/`;
+  - `terraform/attempt-<n>/`: each attempt's Terraform;
+  - `validation/attempt-<n>/`: `report.json`, plus `plan.json` with `--plan`;
+  - `runs/`: every agent run, and the job report `runs/job.json`.
+
+  To start a job again, add `--replace`.
+- **Other options:** `--account`, `--alarm-topic`, `--pin`, `--registry-file`, and `--kb-id` (offers `kb_search` to the Requirements agent). Run with `--help` for details.
+- **Exit status:** 0 means succeeded, 1 means it needs attention, and 2 means it failed.

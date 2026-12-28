@@ -216,3 +216,12 @@ def test_failed_run_is_recorded_and_writes_nothing(store, registry, enriched):
         run(store, registry, [[use("submit_standards", bad)]] * 3)
     assert not store.exists(OUTPUT_KEY)
     assert store.read_json("runs/standards-1.json")["ok"] is False
+
+
+def test_a_re_check_sees_the_policy_errors_of_the_failed_plan(store, enriched):
+    feedback = ["[policy] policy: NET-002 module.vpc_main.aws_vpc.this: flow logs are off"]
+    model = ScriptedModel([[use("submit_standards", good_answer(enriched))]])
+    run_standards(store, registry=None, model=model, feedback=feedback)
+    prompt = model.requests[0]["messages"][0]["content"][0]["text"]
+    assert "re-check after a failed attempt" in prompt
+    assert "NET-002 module.vpc_main.aws_vpc.this" in prompt

@@ -368,13 +368,40 @@ def _tools(
     return tools, submit, cache_
 
 
-def prompt_for(reviewed: dict[str, Any], architecture: dict[str, Any]) -> str:
-    return (
+REPAIR_NOTE = """
+
+This is a repair run. Your previous additions produced Terraform that failed the checks listed
+in <repair_feedback>. Start from your previous additions and change only what the errors call
+for. The generation tools are deterministic, so the Terraform changes only if your additions
+change. If an error can't be fixed by supporting resources, say so in `notes`."""
+
+
+def prompt_for(
+    reviewed: dict[str, Any],
+    architecture: dict[str, Any],
+    repair: dict[str, Any] | None = None,
+) -> str:
+    text = (
         "Add the supporting resources this architecture needs.\n\n"
         + data_block("reviewed_ir", reviewed)
         + "\n\n"
         + data_block("architecture_analysis", architecture)
     )
+    if repair:
+        text += REPAIR_NOTE + "\n\n" + data_block("repair_feedback", repair)
+    return text
+
+
+def previous_additions(store: ArtifactStore, reviewed: dict[str, Any]) -> dict[str, Any] | None:
+    """What an earlier run added (the inferred resources and its questions), if there was one."""
+    if not store.exists(ENRICHED_KEY):
+        return None
+    enriched = store.read_json(ENRICHED_KEY)
+    asked = {q["id"] for q in reviewed["questions"]}
+    return {
+        "resources": [r for r in enriched["resources"] if r.get("origin") == "inferred"],
+        "questions": [q for q in enriched["questions"] if q["id"] not in asked],
+    }
 
 
 def run_requirements(
@@ -386,20 +413,26 @@ def run_requirements(
     settings: AgentSettings | None = None,
     model: Any = None,
     overwrite: bool = False,
+    feedback: list[str] | None = None,
 ) -> AgentRun:
     """Run the agent; writes ir/enriched.json, analysis/dependencies.json and the run record.
 
     kb: (knowledge base id, bedrock-agent-runtime client) to offer kb_search; None leaves it out.
+    feedback: errors from a failed attempt (repair mode). The prompt then also carries the
+    additions of the previous run (from ir/enriched.json), which this run replaces.
     Raises AgentError (after recording the run) if no proposal was accepted.
     """
     reviewed = load_reviewed(store)
     architecture = store.read_json(ARCHITECTURE_KEY)
+    repair = None
+    if feedback:
+        repair = {"errors": feedback, "previous_additions": previous_additions(store, reviewed)}
     tools, submit, assessments = _tools(reviewed, registry=registry, context=context, kb=kb)
     try:
         run = run_agent(
             settings=settings or AgentSettings.for_agent("requirements"),
             system_prompt=SYSTEM_PROMPT,
-            prompt=prompt_for(reviewed, architecture),
+            prompt=prompt_for(reviewed, architecture, repair),
             submit=submit,
             tools=tools,
             model=model,

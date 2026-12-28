@@ -206,14 +206,27 @@ def load_enriched(store: ArtifactStore) -> dict[str, Any]:
     return ir
 
 
-def prompt_for(ir: dict[str, Any], dependencies: dict[str, Any]) -> str:
+REPAIR_NOTE = """
+
+This is a re-check after a failed attempt. <repair_feedback> lists what the checks of the
+previous Terraform found (policy violations from the real plan among them). The enriched IR may
+have changed since. A policy the plan violated must not be reported as pass or auto_remediated
+unless the IR change fixes it; if it isn't fixed, report it as a risk."""
+
+
+def prompt_for(
+    ir: dict[str, Any], dependencies: dict[str, Any], feedback: list[str] | None = None
+) -> str:
     deps = {k: dependencies[k] for k in ("resource_modules", "decisions") if k in dependencies}
-    return (
+    text = (
         "Check this design against the security policies.\n\n"
         + data_block("enriched_ir", ir)
         + "\n\n"
         + data_block("dependencies", deps)
     )
+    if feedback:
+        text += REPAIR_NOTE + "\n\n" + data_block("repair_feedback", {"errors": feedback})
+    return text
 
 
 def run_standards(
@@ -224,9 +237,11 @@ def run_standards(
     settings: AgentSettings | None = None,
     model: Any = None,
     overwrite: bool = False,
+    feedback: list[str] | None = None,
 ) -> AgentRun:
     """Run the agent; writes analysis/standards.json (with the policy versions used) and the
-    run record. Raises AgentError (after recording the run) if no answer was accepted."""
+    run record. feedback: errors from a failed attempt (a re-check in repair mode).
+    Raises AgentError (after recording the run) if no answer was accepted."""
     ir = load_enriched(store)
     dependencies = store.read_json(DEPENDENCIES_KEY)
     library = library or PolicyLibrary.load()
@@ -250,7 +265,7 @@ def run_standards(
         run = run_agent(
             settings=settings or AgentSettings.for_agent("standards"),
             system_prompt=SYSTEM_PROMPT,
-            prompt=prompt_for(ir, dependencies),
+            prompt=prompt_for(ir, dependencies, feedback),
             submit=SubmitTool(
                 "submit_standards",
                 "Submit every finding, the risk register and a summary (once).",
