@@ -72,6 +72,22 @@ class ValidationReport:
     warnings: list[dict[str, Any]] = field(default_factory=list)
     placeholders: dict[str, str] = field(default_factory=dict)
 
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> ValidationReport:
+        """A report read back from report.json (e.g. written by the CodeBuild runner)."""
+        fields = {f for f in ValidationError.__dataclass_fields__}
+        return cls(
+            passed=bool(data["passed"]),
+            plan_enabled=bool(data["plan_enabled"]),
+            steps=list(data.get("steps", [])),
+            errors=[
+                ValidationError(**{k: v for k, v in e.items() if k in fields})
+                for e in data.get("errors", [])
+            ],  # fmt: skip
+            warnings=list(data.get("warnings", [])),
+            placeholders=dict(data.get("placeholders", {})),
+        )
+
     @property
     def categories(self) -> list[str]:
         return sorted({e.category for e in self.errors})

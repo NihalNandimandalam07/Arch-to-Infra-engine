@@ -90,11 +90,15 @@ stateDiagram-v2
     Extract --> ReviewIR: email sent (SNS)
     ReviewIR --> ExecuteAgents: engineer submits reviewed IR
     ReviewIR --> Rejected: engineer rejects / timeout
-    ExecuteAgents --> PackageTerraform
-    PackageTerraform --> Validate
-    Validate --> Approval: all checks pass (email sent)
-    Validate --> ExecuteAgents: failed and attempt < 3 (repair mode)
-    Validate --> NeedsAttention: failed after 3 attempts (email sent)
+    state ExecuteAgents {
+        [*] --> Agents: orchestrator runs agents 1-4
+        Agents --> Validate: attempt n (CodeBuild)
+        Validate --> Agents: failed, repairable, n < 3
+        Validate --> [*]: passed / stop
+    }
+    ExecuteAgents --> PackageTerraform: succeeded
+    PackageTerraform --> Approval: registry gate passed (email sent)
+    ExecuteAgents --> NeedsAttention: needs attention / failed (email sent)
     Approval --> Approved
     Approval --> Rejected
     Approved --> [*]
@@ -108,14 +112,14 @@ stateDiagram-v2
 | **Record intake evidence** | Lambda | Seals the original diagram, the normalised PNG and a request snapshot in the evidence bucket, verified by SHA-256 (§13.1). Failure marks the job `FAILED` (stage `evidence`). | evidence bucket: `input/…`, `intake/job.json`, `manifest/01-intake.json` |
 | **Diagram Extraction** | Lambda | Sends the normalised PNG (exact version, SHA-256 checked) and the deployment parameters to Claude with one tool, `record_architecture`, whose schema is derived from the IR schema (groups, resources, links, questions; `origin` fixed to `diagram`). `tool_choice: auto` plus an explicit instruction to call it: newer Claude models (e.g. Opus 5.5, Sonnet 5.5) reject forced tool choice. The handler sets `ir_version`, `job_id`, `stage`, `source` and `deployment` itself. Validates against the schema and semantic rules and, on errors, sends them back once as a `tool_result` for a corrected call. Then runs every text field through `ApplyGuardrail`. Marks the job `EXTRACTED`. | `ir/extracted.json`, `ir/extraction.json` (model, attempts, token usage, request ids, warnings) |
 | **Review IR** | Lambda + `.waitForTaskToken`, then Lambda | `ReviewIR` stores the task token on the job, marks it `AWAITING_REVIEW` and publishes the review email (§6.1). It waits up to `review_timeout_days` (7). `POST /jobs/{id}/review` resumes it; `CompleteReview` then sets the job `REVIEWED` or `REJECTED`, and `RecordReviewEvidence` seals the review (§13.1). On timeout, `MarkReviewTimedOut` sets `REJECTED` with reason `review_timeout`. | `ir/reviewed.json` (accepted), `ir/review.json` (the decision record) |
-| **Execute Multi-Agent Workflow** | Lambda + `.waitForTaskToken` | Invokes the AgentCore Runtime asynchronously with `{job_id, mode: generate\|repair, attempt, errors?}`. When finished, the agent calls `SendTaskSuccess`. | `analysis/*.json`, `ir/enriched.json`, `terraform/attempt-<n>/` |
+| **Execute Multi-Agent Workflow** | Lambda + `.waitForTaskToken` | The generation Lambda (`src/generation/handler.py`, action `start`) marks the job `GENERATING` and invokes the AgentCore Runtime with `{job_id, execution_arn, task_token}`. The runtime (`src/agents/runtime.py`) claims the job once per task token, starts the orchestrator in the background and returns at once; the session reports HealthyBusy while it runs, and it sends a Step Functions heartbeat every minute. Repairs happen inside the orchestrator (§8.1), each attempt validated in CodeBuild. At the end the runtime records `generation` on the job (status, summary, next steps, attempts, and the exact file versions to seal) and calls `SendTaskSuccess`, or `SendTaskFailure` if the job couldn't run. | `analysis/*.json`, `ir/enriched.json`, `terraform/attempt-<n>/`, `validation/attempt-<n>/`, `runs/job.json` |
 | **Generate (Package) Terraform** | Lambda | **Registry gate.** Independently checks that every `module` block's `source` is an approved registry entry at its pinned version, with no `resource` blocks outside modules. Then writes a manifest of file hashes. | `terraform/attempt-<n>/manifest.json`, `.zip` |
-| **Validate Terraform** | CodeBuild `.sync` | Runs `init`, `fmt -check`, `validate`, `plan -out`, `show -json`, then `conftest` (OPA) on the plan JSON, then `tflint` and `checkov`. | `validation/attempt-<n>/report.json`, `plan.json`, `plan.txt` |
-| **Repair choice** | Choice | On failure with attempt < 3, loops back to the agents in `repair` mode with a normalized error list. Otherwise moves on to *NeedsAttention*. | |
+| **Validate Terraform** | CodeBuild, started by the orchestrator's `validate_terraform` tool (`src/validation/client.py`) | The build (`src/validation/run.py`, the read-only plan role) downloads the attempt and runs `init`, `validate`, `plan -out`, `show -json` and the OPA policies (`tools.validation`, the same code as local runs). tflint and checkov are not run yet. | `validation/attempt-<n>/report.json`, `plan.json`, `plan.txt` |
+| **Outcome** | Choice, then Lambda | On `succeeded`, `RecordValidationEvidence` seals the validated Terraform, plan and checks; on `needs_attention` or `failed`, `RecordClosureEvidence` seals the job report and last checks. Then the generation Lambda (action `complete`) sets `GENERATED`, `NEEDS_ATTENTION` or `FAILED` and emails the outcome once. (Repairs are decided by the orchestrator, §8.1, not by a Choice state.) | evidence: `manifest/03-validation.json` or `manifest/05-closure.json` |
 | **Human Approval** | Lambda + `.waitForTaskToken` | Sends the approval email with a summary and links. | (waits) |
 | **Record Decision** | Lambda | Writes the decision JSON, which includes the SHA-256 of the approved Terraform zip, and updates DynamoDB. Then calls the evidence recorder for the `decision` checkpoint (§13.1). | `approval/decision.json` |
 
-Job status in DynamoDB moves through: `CREATED → INGESTED → EXTRACTED → AWAITING_REVIEW → REVIEWED → GENERATING → VALIDATING → AWAITING_APPROVAL → APPROVED | REJECTED | NEEDS_ATTENTION | FAILED`. Until the agents are built, the workflow ends at `REVIEWED`.
+Job status in DynamoDB moves through: `CREATED → INGESTED → EXTRACTED → AWAITING_REVIEW → REVIEWED → GENERATING → GENERATED | NEEDS_ATTENTION | FAILED` (or `REJECTED` at review). Until the approval step is built, the workflow ends at `GENERATED`; it will then continue to `AWAITING_APPROVAL → APPROVED | REJECTED`.
 
 **Starting a job and ingest idempotency.** S3 sends `Object Created` events to EventBridge (the artifacts bucket has EventBridge notifications on). The rule starts one execution per event, so duplicate events or a repeated upload can start more than one execution for a job. The Ingest Lambda therefore **claims** the job first: a conditional update that only succeeds while the job is `CREATED` and not yet claimed by another execution (`execution_arn`). A claim by the same execution succeeds again, so Step Functions retries are safe. Executions that lose the claim end as `Ignored`. Only the first upload of a job is processed, and a `FAILED` job is never re-ingested: the user creates a new job. If the Lambda fails unexpectedly, a `MarkFailed` state records `failure: {code: internal_error, message: <error name>, stage: ingest}` on the job, but only if this execution owns it.
 

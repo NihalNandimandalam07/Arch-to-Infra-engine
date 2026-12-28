@@ -348,3 +348,83 @@ def test_review_evidence_rejects_a_changed_reviewed_ir(aws):
     )
     with pytest.raises(EvidenceMismatch):
         run(checkpoint="review")
+
+
+# --- validation and closure: what the agent runtime recorded -----------------------------------
+
+
+def generated_job(s3, status="succeeded"):
+    """Job artifacts written through the S3 store, and a GENERATING job whose `generation` lists
+    their exact versions, as the agent runtime records them."""
+    from agents.artifacts import S3ArtifactStore
+
+    store = S3ArtifactStore(ARTIFACTS, JOB, client=s3)
+    keys = ["runs/job.json", "validation/attempt-1/report.json", "validation/attempt-1/plan.txt"]
+    if status == "succeeded":
+        keys += ["terraform/attempt-1/main.tf", "ir/enriched.json"]
+    for key in keys:
+        store.write_text(key, f"content of {key}\n")
+    generation = {"status": status, "summary": "Built it.", "attempts": [],
+                  "evidence": [store.describe(k) for k in keys]}  # fmt: skip
+    table().put_item(Item={"job_id": JOB, "status": "GENERATING", "execution_arn": EXEC,
+                           "generation": generation})  # fmt: skip
+    return store, keys
+
+
+def test_records_validation_evidence_for_a_passed_job(aws):
+    store, keys = generated_job(aws)
+    result = recorder.lambda_handler(
+        {"job_id": JOB, "execution_arn": EXEC, "checkpoint": "validation"}, None
+    )
+    assert result["manifest_key"] == f"jobs/{JOB}/manifest/03-validation.json"
+    manifest = json.loads(aws.get_object(Bucket=EVIDENCE, Key=result["manifest_key"])["Body"]
+                          .read())  # fmt: skip
+    sealed = {f["key"] for f in manifest["files"]}
+    assert sealed == {store.s3_key(k) for k in keys} | {f"jobs/{JOB}/validation/job.json"}
+    snapshot = json.loads(aws.get_object(Bucket=EVIDENCE, Key=f"jobs/{JOB}/validation/job.json")
+                          ["Body"].read())  # fmt: skip
+    assert snapshot["generation"]["status"] == "succeeded"
+    assert "evidence" not in snapshot["generation"]
+    assert table().get_item(Key={"job_id": JOB})["Item"]["evidence"]["validation"]["files"] == 6
+
+
+def test_records_closure_evidence_for_a_job_that_needs_attention(aws):
+    generated_job(aws, "needs_attention")
+    result = recorder.lambda_handler(
+        {"job_id": JOB, "execution_arn": EXEC, "checkpoint": "closure"}, None
+    )
+    assert result["manifest_key"] == f"jobs/{JOB}/manifest/05-closure.json"
+    assert result["files"] == 4
+
+
+def test_each_outcome_goes_under_its_own_checkpoint(aws):
+    generated_job(aws, "needs_attention")
+    with pytest.raises(ValueError, match="isn't recorded under validation"):
+        recorder.lambda_handler({"job_id": JOB, "execution_arn": EXEC,
+                                 "checkpoint": "validation"}, None)  # fmt: skip
+
+
+def test_generation_evidence_seals_the_recorded_version(aws):
+    store, _ = generated_job(aws)
+    store.write_text("runs/job.json", "changed after the run\n", overwrite=True)
+    recorder.lambda_handler({"job_id": JOB, "execution_arn": EXEC, "checkpoint": "validation"},
+                            None)  # fmt: skip
+    sealed = aws.get_object(Bucket=EVIDENCE, Key=f"jobs/{JOB}/runs/job.json")["Body"].read()
+    assert sealed == b"content of runs/job.json\n"
+
+
+def test_generation_evidence_never_seals_another_jobs_files(aws):
+    generated_job(aws)
+    item = table().get_item(Key={"job_id": JOB})["Item"]
+    item["generation"]["evidence"][0]["key"] = "jobs/someone-else-entirely/runs/job.json"
+    table().put_item(Item=item)
+    with pytest.raises(ValueError, match="is not a file of job"):
+        recorder.lambda_handler({"job_id": JOB, "execution_arn": EXEC,
+                                 "checkpoint": "validation"}, None)  # fmt: skip
+
+
+def test_generation_evidence_needs_a_generating_job_with_an_outcome(aws):
+    table().put_item(Item={"job_id": JOB, "status": "REVIEWED", "execution_arn": EXEC})
+    with pytest.raises(ValueError, match="no generation outcome"):
+        recorder.lambda_handler({"job_id": JOB, "execution_arn": EXEC,
+                                 "checkpoint": "closure"}, None)  # fmt: skip

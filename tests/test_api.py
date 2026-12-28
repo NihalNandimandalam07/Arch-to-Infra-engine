@@ -203,6 +203,21 @@ def test_get_job_includes_ingest_and_failure_details(aws):
     assert "execution_arn" not in out  # internal
 
 
+def test_get_job_includes_the_generation_outcome_without_internals(aws):
+    job_id = body_of(post_jobs({"filename": "a.png", "deployment": deployment()}))["job_id"]
+    generation = {"status": "succeeded", "summary": "Built it.", "attempts": [],
+                  "evidence": [{"key": "jobs/x/runs/job.json", "version_id": "v",
+                                "sha256": "0" * 64}]}  # fmt: skip
+    boto3.resource("dynamodb").Table(TABLE).update_item(
+        Key={"job_id": job_id},
+        UpdateExpression="SET generation = :g, generation_run = :r",
+        ExpressionAttributeValues={":g": generation, ":r": {"token_sha256": "f" * 64}},
+    )
+    out = body_of(get_job(job_id))
+    assert out["generation"] == {"status": "succeeded", "summary": "Built it.", "attempts": []}
+    assert "generation_run" not in out
+
+
 def test_get_unknown_job_is_404(aws):
     assert get_job("0" * 32)["statusCode"] == 404
 

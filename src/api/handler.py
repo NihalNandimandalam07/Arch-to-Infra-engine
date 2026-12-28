@@ -243,9 +243,11 @@ _PUBLIC_FIELDS = (
     "extraction",  # set by Extract: IR location and hash, model, counts, token usage
     "review_request",  # set by Review IR: requested_at, expires_at, notified_at
     "review",  # set once reviewed: decision, reviewer, reviewed IR and record locations
+    "generation",  # set by the agents: status, summary, next steps, attempts, report location
 )
 # Never returned: review_task_token (resumes the workflow), review_submission (in-flight claim),
-# execution_arn (internal).
+# execution_arn (internal), generation_run (the agents' claim), generation.evidence (the file
+# list the recorder seals; the sealed manifest is under `evidence`).
 
 
 def _job_or_error(
@@ -264,7 +266,10 @@ def get_job(event: dict[str, Any]) -> dict[str, Any]:
     item, problem = _job_or_error(event)
     if problem:
         return problem
-    return _response(200, {k: item[k] for k in _PUBLIC_FIELDS if k in item})
+    out = {k: item[k] for k in _PUBLIC_FIELDS if k in item}
+    if "generation" in out:
+        out["generation"] = {k: v for k, v in out["generation"].items() if k != "evidence"}
+    return _response(200, out)
 
 
 # --- IR and review ----------------------------------------------------------------------------

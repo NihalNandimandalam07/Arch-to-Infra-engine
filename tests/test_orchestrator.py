@@ -93,11 +93,11 @@ class Fakes:
         return agent_run("generation", {"outcome": outcome, "summary": f"attempt {attempt}",
                                         "blocking": blocking})  # fmt: skip
 
-    def validator(self, tf_dir, out_dir, *, plan, variables, placeholders, plugin_cache):
+    def validator(self, store, attempt, *, plan, variables, placeholders, plugin_cache):
         self.validations.append(
             {
-                "tf_dir": tf_dir,
-                "out_dir": out_dir,
+                "store": store,
+                "attempt": attempt,
                 "plan": plan,
                 "variables": variables,
                 "placeholders": placeholders,
@@ -171,8 +171,7 @@ def test_the_orchestrator_runs_the_pipeline_and_reports(store):
                                            "generation"]  # fmt: skip
     assert fakes.calls[1][1]["feedback"] is None, "no feedback on the first run"
     validated = fakes.validations[0]
-    assert validated["tf_dir"] == store.path / "terraform/attempt-1"
-    assert validated["out_dir"] == store.path / "validation/attempt-1"
+    assert validated["store"] is store and validated["attempt"] == 1
 
     saved = store.read_json(REPORT_KEY)
     assert saved == result.report
@@ -499,3 +498,18 @@ def test_the_orchestrator_is_given_facts_not_left_to_guess(store):
     request = model.requests[0]
     assert '"alarm_topics_given": 0' in request["messages"][0]["content"][0]["text"]
     assert "Never say a decision was accepted" in request["system_prompt"]
+
+
+def test_the_local_validator_checks_the_attempt_folders_of_the_job(store, monkeypatch):
+    from agents import orchestrator
+
+    seen = {}
+
+    def fake_validate(tf_dir, out_dir, **kw):
+        seen.update(tf_dir=tf_dir, out_dir=out_dir, **kw)
+        return ValidationReport(True, False)
+
+    monkeypatch.setattr(orchestrator, "validate_attempt", fake_validate)
+    orchestrator.local_validator(store, 2, plan=False)
+    assert seen["tf_dir"] == store.path / "terraform/attempt-2"
+    assert seen["out_dir"] == store.path / "validation/attempt-2"

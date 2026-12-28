@@ -148,7 +148,43 @@ def _review_plan(job: dict[str, Any]) -> tuple[list[CopySpec], list[DocumentSpec
     return copies, documents
 
 
-PLANS = {"intake": _intake_plan, "review": _review_plan}
+def _generation_plan(job: dict[str, Any], statuses: tuple[str, ...], name: str
+                     ) -> tuple[list[CopySpec], list[DocumentSpec]]:  # fmt: skip
+    """The files the agent runtime recorded on the job (exact versions and hashes), and a
+    snapshot of the outcome."""
+    generation = job.get("generation")
+    if job.get("status") != "GENERATING" or not generation:
+        raise ValueError(f"job {job['job_id']} has no generation outcome to record")
+    if generation.get("status") not in statuses:
+        raise ValueError(f"job {job['job_id']}: generation {generation.get('status')!r} isn't "
+                         f"recorded under {name}")  # fmt: skip
+    prefix = f"jobs/{job['job_id']}/"
+    copies = []
+    for f in generation.get("evidence") or []:
+        if not f["key"].startswith(prefix):  # never seal another job's files
+            raise ValueError(f"{f['key']} is not a file of job {job['job_id']}")
+        copies.append(CopySpec(f["key"], f["version_id"], f["sha256"]))
+    snapshot = {
+        "job_id": job["job_id"],
+        "generation": {k: _plain(v) for k, v in generation.items()
+                       if k not in ("evidence", "notified_at", "message_id")},
+    }  # fmt: skip
+    documents = [DocumentSpec(f"{prefix}{name}/job.json", _canonical_json(snapshot))]
+    return copies, documents
+
+
+def _validation_plan(job: dict[str, Any]) -> tuple[list[CopySpec], list[DocumentSpec]]:
+    """A passed job: the validated Terraform, its plan and checks, and the analyses behind it."""
+    return _generation_plan(job, ("succeeded",), "validation")
+
+
+def _closure_plan(job: dict[str, Any]) -> tuple[list[CopySpec], list[DocumentSpec]]:
+    """A job that needs attention or failed: the job report and the last checks."""
+    return _generation_plan(job, ("needs_attention", "failed"), "closure")
+
+
+PLANS = {"intake": _intake_plan, "review": _review_plan, "validation": _validation_plan,
+         "closure": _closure_plan}  # fmt: skip
 
 
 # --- recording ------------------------------------------------------------------------------

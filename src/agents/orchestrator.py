@@ -38,7 +38,7 @@ from typing import Any
 from agents import generation as gen
 from agents.architecture import OUTPUT_KEY as ARCHITECTURE_KEY
 from agents.architecture import run_architecture
-from agents.artifacts import ARTIFACT_PREFIXES, LocalArtifactStore, artifact_tools
+from agents.artifacts import ARTIFACT_PREFIXES, ArtifactStore, artifact_tools
 from agents.base import AgentError, AgentRun, record_run, run_agent
 from agents.requirements import DEPENDENCIES_KEY, ENRICHED_KEY, run_requirements
 from agents.settings import AgentSettings
@@ -92,7 +92,14 @@ class Attempt:
 
 
 Runner = Callable[..., AgentRun]
-Validator = Callable[..., ValidationReport]
+Validator = Callable[..., ValidationReport]  # (store, attempt, *, plan, variables, ...)
+
+
+def local_validator(store: Any, attempt: int, **kwargs: Any) -> ValidationReport:
+    """Validation on this machine, in the job folder of a LocalArtifactStore (run_job.py).
+    In AWS the validator runs the same checks in CodeBuild (validation.client)."""
+    return validate_attempt(store.path / gen.folder(attempt),
+                            store.path / f"validation/attempt-{attempt}", **kwargs)  # fmt: skip
 
 
 class Job:
@@ -100,7 +107,7 @@ class Job:
 
     def __init__(
         self,
-        store: LocalArtifactStore,
+        store: ArtifactStore,
         config: JobConfig,
         *,
         models: dict[str, Any] | None = None,
@@ -112,7 +119,7 @@ class Job:
         self.config = config
         self.models = models or {}
         self.runners = {**self._default_runners(), **(runners or {})}
-        self.validator = validator or validate_attempt
+        self.validator = validator or local_validator
         self.progress = progress or (lambda _: None)
         self.runs: list[AgentRun] = []
         self.attempts: list[Attempt] = []
@@ -312,10 +319,8 @@ class Job:
             )
         try:
             report = self.validator(
-                self.store.path / gen.folder(last.n),
-                self.store.path / f"validation/attempt-{last.n}",
-                plan=c.plan, variables=values, placeholders=last.placeholders,
-                plugin_cache=c.plugin_cache,
+                self.store, last.n, plan=c.plan, variables=values,
+                placeholders=last.placeholders, plugin_cache=c.plugin_cache,
             )  # fmt: skip
         except Exception as e:
             self.errors.append(f"validation: {type(e).__name__}: {e}")
@@ -502,7 +507,7 @@ class JobResult:
     orchestrator: AgentRun | None
 
 
-def prompt_for(store: LocalArtifactStore, config: JobConfig) -> str:
+def prompt_for(store: ArtifactStore, config: JobConfig) -> str:
     reviewed = store.read_json("ir/reviewed.json")
     job = {
         "job_id": store.job_id,
@@ -522,7 +527,7 @@ def prompt_for(store: LocalArtifactStore, config: JobConfig) -> str:
 
 
 def run_job(
-    store: LocalArtifactStore,
+    store: ArtifactStore,
     config: JobConfig,
     *,
     settings: AgentSettings | None = None,

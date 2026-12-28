@@ -24,7 +24,7 @@ from typing import Any, Protocol
 
 ARTIFACT_PREFIXES = ("ir", "analysis", "terraform", "validation", "runs")
 KEY = re.compile(r"^[a-z]+(/[A-Za-z0-9][A-Za-z0-9._-]{0,127}){1,4}$")
-JOB_ID = re.compile(r"^job-[0-9a-z]{6,64}$")
+JOB_ID = re.compile(r"^[A-Za-z0-9_-]{8,64}$")  # the IR's job_id pattern; no dots or slashes
 MAX_READ_BYTES = 400_000  # an agent never needs more than this in one read
 
 
@@ -113,6 +113,101 @@ class LocalArtifactStore:
             and k.split("/", 1)[0] in ARTIFACT_PREFIXES
             and (not prefix or _under(k, (prefix,)))
         ]
+
+    def write_json(self, key: str, value: Any, *, overwrite: bool = False) -> str:
+        return self.write_text(key, dumps(value), overwrite=overwrite)
+
+    def read_json(self, key: str) -> Any:
+        try:
+            return json.loads(self.read_text(key))
+        except json.JSONDecodeError as e:
+            raise ArtifactError(f"{key} is not JSON: {e}") from None
+
+
+class S3ArtifactStore:
+    """A job's artifacts in s3://<bucket>/jobs/<job_id>/ (the engine's artifacts bucket).
+
+    The same methods as LocalArtifactStore. Write-once uses S3's conditional write
+    (If-None-Match), so two writers can never silently replace each other's file. Every write
+    asks S3 for a SHA-256 checksum, and `written` keeps each key's version id and hash, which
+    is what the evidence recorder needs to seal the exact version (DESIGN.md §13.1).
+    """
+
+    def __init__(self, bucket: str, job_id: str, *, client: Any = None, root: str = "jobs"):
+        if not JOB_ID.match(job_id):
+            raise ArtifactError(f"{job_id!r} is not a job id")
+        if client is None:
+            import boto3
+
+            client = boto3.client("s3")
+        self.bucket, self.job_id, self.client = bucket, job_id, client
+        self.prefix = f"{root}/{job_id}/"
+        self.written: dict[str, dict[str, str]] = {}
+
+    def s3_key(self, key: str) -> str:
+        return self.prefix + check_key(key)
+
+    def _missing(self, error: Exception) -> bool:
+        code = getattr(error, "response", {}).get("Error", {}).get("Code", "")
+        return code in ("NoSuchKey", "404", "NotFound")
+
+    def write_text(self, key: str, text: str, *, overwrite: bool = False) -> str:
+        data = text.encode("utf-8")
+        extra = {} if overwrite else {"IfNoneMatch": "*"}
+        try:
+            put = self.client.put_object(
+                Bucket=self.bucket, Key=self.s3_key(key), Body=data,
+                ContentType="application/json" if key.endswith(".json") else "text/plain",
+                ChecksumAlgorithm="SHA256", **extra,
+            )  # fmt: skip
+        except Exception as e:
+            code = getattr(e, "response", {}).get("Error", {}).get("Code", "")
+            if code in ("PreconditionFailed", "412", "ConditionalRequestConflict"):
+                raise ArtifactError(f"{key} already exists") from None
+            raise
+        sha = hashlib.sha256(data).hexdigest()
+        self.written[key] = {"key": self.s3_key(key), "version_id": put.get("VersionId", ""),
+                             "sha256": sha}  # fmt: skip
+        return sha
+
+    def read_text(self, key: str) -> str:
+        try:
+            body = self.client.get_object(Bucket=self.bucket, Key=self.s3_key(key))["Body"]
+        except Exception as e:
+            if self._missing(e):
+                raise ArtifactError(f"{key} doesn't exist") from None
+            raise
+        return body.read().decode("utf-8")
+
+    def exists(self, key: str) -> bool:
+        try:
+            self.client.head_object(Bucket=self.bucket, Key=self.s3_key(key))
+        except Exception as e:
+            if self._missing(e):
+                return False
+            raise
+        return True
+
+    def list(self, prefix: str = "") -> list[str]:
+        keys = []
+        pages = self.client.get_paginator("list_objects_v2").paginate(
+            Bucket=self.bucket, Prefix=self.prefix + (prefix.rstrip("/") + "/" if prefix else "")
+        )
+        for page in pages:
+            keys += [o["Key"][len(self.prefix):] for o in page.get("Contents", [])]  # fmt: skip
+        return sorted(k for k in keys if KEY.match(k) and k.split("/", 1)[0] in ARTIFACT_PREFIXES)
+
+    def describe(self, key: str) -> dict[str, str]:
+        """The current version of an artifact as the evidence recorder seals it."""
+        head = self.client.head_object(Bucket=self.bucket, Key=self.s3_key(key),
+                                       ChecksumMode="ENABLED")  # fmt: skip
+        checksum = head.get("ChecksumSHA256") or ""
+        if not checksum or "-" in checksum:
+            raise ArtifactError(f"{key} has no full-object SHA-256 checksum")
+        import base64
+
+        return {"key": self.s3_key(key), "version_id": head.get("VersionId", ""),
+                "sha256": base64.b64decode(checksum).hex()}  # fmt: skip
 
     def write_json(self, key: str, value: Any, *, overwrite: bool = False) -> str:
         return self.write_text(key, dumps(value), overwrite=overwrite)
