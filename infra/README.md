@@ -35,6 +35,8 @@ terraform init -backend-config=backend.hcl
 ../scripts/build_lambda.sh evidence
 ../scripts/build_lambda.sh extraction
 ../scripts/build_lambda.sh review
+../scripts/build_lambda.sh generation
+../scripts/build_agents.sh                            # AgentCore runtime + CodeBuild validation code
 terraform plan -out=tfplan
 terraform apply tfplan
 ```

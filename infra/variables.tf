@@ -125,3 +125,36 @@ variable "review_timeout_days" {
     error_message = "review_timeout_days must be a whole number from 1 to 30."
   }
 }
+
+variable "generation_timeout_hours" {
+  description = "Hours the workflow waits for the agents (all agents plus up to three CodeBuild validations) before the job fails. Below the AgentCore session's 8-hour lifetime."
+  type        = number
+  default     = 4
+
+  validation {
+    condition     = var.generation_timeout_hours >= 1 && var.generation_timeout_hours <= 7 && floor(var.generation_timeout_hours) == var.generation_timeout_hours
+    error_message = "generation_timeout_hours must be a whole number from 1 to 7."
+  }
+}
+
+variable "generation_certificate_arn" {
+  description = "ACM certificate ARN the generated Terraform uses for HTTPS listeners. Empty: a placeholder in the plan, and the job report says one is needed."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.generation_certificate_arn == "" || can(regex("^arn:aws[a-z-]*:acm:[a-z0-9-]+:[0-9]{12}:certificate/[0-9a-f-]+$", var.generation_certificate_arn))
+    error_message = "generation_certificate_arn must be an ACM certificate ARN or empty."
+  }
+}
+
+variable "generation_alarm_topic_arns" {
+  description = "SNS topic ARNs the generated CloudWatch alarms notify. Empty: the alarms have no actions, and the job report says so."
+  type        = list(string)
+  default     = []
+
+  validation {
+    condition     = alltrue([for t in var.generation_alarm_topic_arns : can(regex("^arn:aws[a-z-]*:sns:[a-z0-9-]+:[0-9]{12}:[A-Za-z0-9_-]+$", t))])
+    error_message = "generation_alarm_topic_arns must be SNS topic ARNs."
+  }
+}

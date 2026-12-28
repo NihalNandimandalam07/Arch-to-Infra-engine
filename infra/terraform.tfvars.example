@@ -15,3 +15,6 @@ notification_emails = ["engineer@example.com"]
 # manage_apigw_logging_role = true             # false if the account already has an API Gateway logging role
 # tags                      = { Owner = "platform-team" }
 # review_timeout_days       = 7                # then the job is rejected (review_timeout)
+# generation_timeout_hours  = 4                # agents + validation, then the job fails
+# generation_certificate_arn  = ""             # ACM cert for generated HTTPS listeners
+# generation_alarm_topic_arns = []             # SNS topics generated alarms notify

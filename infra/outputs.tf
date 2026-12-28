@@ -77,3 +77,13 @@ output "notification_subscriptions" {
   description = "Email subscriptions; each stays 'pending confirmation' until its owner confirms."
   value       = { for email, s in aws_sns_topic_subscription.email : email => s.arn }
 }
+
+output "agent_runtime_arn" {
+  description = "ARN of the AgentCore runtime that runs the generation agents."
+  value       = aws_bedrockagentcore_agent_runtime.generation.agent_runtime_arn
+}
+
+output "validation_project_name" {
+  description = "CodeBuild project that validates each Terraform attempt."
+  value       = aws_codebuild_project.validation.name
+}

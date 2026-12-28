@@ -1,0 +1,36 @@
+# CodeBuild validation (DESIGN.md §11): checks one attempt of one job's generated Terraform.
+# Source: the agents zip (scripts/build_agents.sh). Per-build variables (JOB_ID, ATTEMPT, PLAN,
+# VARIABLES, PLACEHOLDERS) come from validation.client; ARTIFACTS_BUCKET is set on the project.
+# Terraform and OPA are pinned and their SHA-256 checksums verified before use.
+version: 0.2
+
+env:
+  shell: bash
+  variables:
+    TERRAFORM_VERSION: "1.16.3"
+    TERRAFORM_SHA256: "b6b293550af7a6a7ffd867a04900ce161db86ec9407b234a636c2adbae2ca9f0"
+    OPA_VERSION: "1.21.2"
+    OPA_SHA256: "ed13bb8647b8a81e1f11741dd18babe02aced7a304314bd6bf8007793b6d4ff1"
+    TF_PLUGIN_CACHE_DIR: "/tmp/terraform-plugins"
+    TF_IN_AUTOMATION: "1"
+    TF_INPUT: "0"
+
+phases:
+  install:
+    runtime-versions:
+      python: 3.12
+    commands:
+      - curl -fsSL -o /tmp/terraform.zip "https://releases.hashicorp.com/terraform/${TERRAFORM_VERSION}/terraform_${TERRAFORM_VERSION}_linux_arm64.zip"
+      - echo "${TERRAFORM_SHA256}  /tmp/terraform.zip" | sha256sum -c -
+      - unzip -o -q /tmp/terraform.zip terraform -d /usr/local/bin
+      - curl -fsSL -o /usr/local/bin/opa "https://github.com/open-policy-agent/opa/releases/download/v${OPA_VERSION}/opa_linux_arm64_static"
+      - echo "${OPA_SHA256}  /usr/local/bin/opa" | sha256sum -c -
+      - chmod +x /usr/local/bin/opa
+      - mkdir -p "${TF_PLUGIN_CACHE_DIR}"
+      - terraform version
+      - opa version
+
+  build:
+    commands:
+      # The build fails only if the checks couldn't run; what they found is in report.json.
+      - cd "${CODEBUILD_SRC_DIR}" && PYTHONPATH="${CODEBUILD_SRC_DIR}/src:${CODEBUILD_SRC_DIR}" python -m validation.run

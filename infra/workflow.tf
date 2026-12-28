@@ -1,9 +1,15 @@
 # Job workflow (DESIGN.md §4): Step Functions, started by an EventBridge rule when a diagram is
-# uploaded. Contains Ingest, the intake evidence checkpoint, Extract and Review IR (email, wait
-# for the engineer, review evidence checkpoint). The agent and approval states are added later.
+# uploaded. Contains Ingest, the intake evidence checkpoint, Extract, Review IR (email, wait for
+# the engineer, review evidence checkpoint) and Execute Agents (AgentCore + CodeBuild validation,
+# validation or closure evidence checkpoint, outcome email). Packaging and approval come later.
 
 locals {
   workflow_name = "${var.name_prefix}-job-workflow"
+
+  # ExecuteAgents: the runtime heartbeats every 60 s; the whole job (agents + up to 3 CodeBuild
+  # validations) must finish within generation_timeout_hours, below the session's 8 h lifetime.
+  generation_heartbeat_seconds = 600
+  generation_timeout_seconds   = var.generation_timeout_hours * 3600
 
   # Retry transient Lambda service errors only; errors raised by our code are not retried.
   lambda_retry = [{
@@ -173,13 +179,130 @@ locals {
       ReviewOutcome = {
         Type = "Choice"
         Choices = [
-          { Variable = "$.review.result.status", StringEquals = "REVIEWED", Next = "Reviewed" },
+          { Variable = "$.review.result.status", StringEquals = "REVIEWED", Next = "ExecuteAgents" },
         ]
         Default = "ReviewRejected"
       }
 
-      # Placeholder end state: becomes the multi-agent generation step (Weeks 3-4).
-      Reviewed = { Type = "Succeed" }
+      # Start the agents on AgentCore (infra/agents.tf) and wait for them: the runtime answers
+      # the task token with the outcome (SendTaskSuccess), or SendTaskFailure (AgentRuntimeError)
+      # after recording a failed outcome. It heartbeats every minute; no heartbeat for 10 minutes
+      # means the session is gone.
+      ExecuteAgents = {
+        Type     = "Task"
+        Resource = "arn:${data.aws_partition.current.partition}:states:::lambda:invoke.waitForTaskToken"
+        Parameters = {
+          FunctionName = aws_lambda_function.generation.arn
+          Payload = {
+            action            = "start"
+            "job_id.$"        = "$.job_id"
+            "execution_arn.$" = "$.execution_arn"
+            "task_token.$"    = "$$.Task.Token"
+          }
+        }
+        ResultPath       = "$.generation"
+        HeartbeatSeconds = local.generation_heartbeat_seconds
+        TimeoutSeconds   = local.generation_timeout_seconds
+        Retry            = local.lambda_retry
+        Catch = [
+          # The runtime recorded a failed outcome: seal it and email it like any other ending.
+          { ErrorEquals = ["AgentRuntimeError"], ResultPath = "$.error", Next = "RecordClosureEvidence" },
+          { ErrorEquals = ["States.ALL"], ResultPath = "$.error", Next = "GenerationFailed" },
+        ]
+        Next = "JobOutcome"
+      }
+
+      JobOutcome = {
+        Type = "Choice"
+        Choices = [
+          { Variable = "$.generation.status", StringEquals = "succeeded", Next = "RecordValidationEvidence" },
+        ]
+        Default = "RecordClosureEvidence" # needs_attention or failed
+      }
+
+      # Seal the validated Terraform, its checks and plan, and the analyses behind it.
+      RecordValidationEvidence = {
+        Type     = "Task"
+        Resource = "arn:${data.aws_partition.current.partition}:states:::lambda:invoke"
+        Parameters = {
+          FunctionName = aws_lambda_function.evidence.arn
+          Payload = {
+            "job_id.$"        = "$.job_id"
+            "execution_arn.$" = "$.execution_arn"
+            checkpoint        = "validation"
+          }
+        }
+        ResultSelector = { "result.$" = "$.Payload" }
+        ResultPath     = "$.generation_evidence"
+        TimeoutSeconds = 90
+        Retry          = local.lambda_retry
+        Catch          = [{ ErrorEquals = ["States.ALL"], ResultPath = "$.error", Next = "EvidenceFailed" }]
+        Next           = "CompleteGeneration"
+      }
+
+      # Seal the job report and the last checks of a job that didn't pass.
+      RecordClosureEvidence = {
+        Type     = "Task"
+        Resource = "arn:${data.aws_partition.current.partition}:states:::lambda:invoke"
+        Parameters = {
+          FunctionName = aws_lambda_function.evidence.arn
+          Payload = {
+            "job_id.$"        = "$.job_id"
+            "execution_arn.$" = "$.execution_arn"
+            checkpoint        = "closure"
+          }
+        }
+        ResultSelector = { "result.$" = "$.Payload" }
+        ResultPath     = "$.generation_evidence"
+        TimeoutSeconds = 90
+        Retry          = local.lambda_retry
+        Catch          = [{ ErrorEquals = ["States.ALL"], ResultPath = "$.error", Next = "EvidenceFailed" }]
+        Next           = "CompleteGeneration"
+      }
+
+      # Set GENERATED / NEEDS_ATTENTION / FAILED and email the outcome.
+      CompleteGeneration = {
+        Type     = "Task"
+        Resource = "arn:${data.aws_partition.current.partition}:states:::lambda:invoke"
+        Parameters = {
+          FunctionName = aws_lambda_function.generation.arn
+          Payload = {
+            action            = "complete"
+            "job_id.$"        = "$.job_id"
+            "execution_arn.$" = "$.execution_arn"
+          }
+        }
+        ResultSelector = { "result.$" = "$.Payload" }
+        ResultPath     = "$.completion"
+        TimeoutSeconds = 60
+        Retry          = local.lambda_retry
+        Catch          = [{ ErrorEquals = ["States.ALL"], ResultPath = "$.error", Next = "GenerationFailed" }]
+        Next           = "GenerationOutcome"
+      }
+
+      GenerationOutcome = {
+        Type = "Choice"
+        Choices = [
+          { Variable = "$.completion.result.status", StringEquals = "GENERATED", Next = "Generated" },
+          { Variable = "$.completion.result.status", StringEquals = "NEEDS_ATTENTION", Next = "NeedsAttention" },
+        ]
+        Default = "GenerationUnsuccessful"
+      }
+
+      # End state for now: the Terraform passed every check. Packaging and approval come later.
+      Generated = { Type = "Succeed" }
+
+      NeedsAttention = {
+        Type  = "Fail"
+        Error = "NeedsAttention"
+        Cause = "The Terraform didn't pass every check; see the job's generation field and the email."
+      }
+
+      GenerationUnsuccessful = {
+        Type  = "Fail"
+        Error = "GenerationFailed"
+        Cause = "The agents couldn't produce Terraform; see the job's generation field and the email."
+      }
 
       ReviewRejected = {
         Type  = "Fail"
@@ -262,6 +385,12 @@ locals {
         ResultPath = "$.failed"
         Next       = "MarkFailed"
       }
+      GenerationFailed = {
+        Type       = "Pass"
+        Result     = { stage = "generation", code = "internal_error" }
+        ResultPath = "$.failed"
+        Next       = "MarkFailed"
+      }
 
       # Unexpected error: record it on the job, unless another execution owns the job.
       MarkFailed = {
@@ -337,6 +466,8 @@ data "aws_iam_policy_document" "workflow" {
       "${aws_lambda_function.extraction.arn}:*",
       aws_lambda_function.review.arn,
       "${aws_lambda_function.review.arn}:*",
+      aws_lambda_function.generation.arn,
+      "${aws_lambda_function.generation.arn}:*",
     ]
   }
 

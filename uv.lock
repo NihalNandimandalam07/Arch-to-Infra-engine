@@ -53,7 +53,7 @@ wheels = [
 name = "arch-to-infra-engine"
 version = "0.1.0"
 source = { virtual = "." }
-default-groups = ["agents", "dev", "evidence", "extraction", "ingest", "tools"]
+default-groups = ["agents", "dev", "evidence", "extraction", "generation", "ingest", "tools"]
 dependencies = [
     { name = "jsonschema" },
     { name = "rfc3339-validator" },
@@ -77,6 +77,9 @@ evidence = [
 ]
 extraction = [
     { name = "anthropic", extra = ["bedrock"] },
+    { name = "boto3" },
+]
+generation = [
     { name = "boto3" },
 ]
 ingest = [
@@ -112,6 +115,7 @@ extraction = [
     { name = "anthropic", extras = ["bedrock"], specifier = ">=2.16.0" },
     { name = "boto3", specifier = ">=1.44.14" },
 ]
+generation = [{ name = "boto3", specifier = ">=1.44.14" }]
 ingest = [
     { name = "pillow", specifier = ">=13.0.0" },
     { name = "pypdfium2", specifier = ">=5.15.2" },
