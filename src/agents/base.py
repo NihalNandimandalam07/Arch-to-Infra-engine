@@ -18,6 +18,7 @@ record_run() saves the AgentRun as runs/<agent>-<n>.json in the job's artifacts.
 
 from __future__ import annotations
 
+import asyncio
 import time
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass, field
@@ -98,8 +99,10 @@ def run_agent(
     orchestrator: its tools are whole agents, which must never run at the same time).
     """
     state = RunState(max_tool_calls=settings.max_tool_calls)
+    owned = model is None  # a client we create, we close
+    model = model if model is not None else build_model(settings)
     agent = Agent(
-        model=model if model is not None else build_model(settings),
+        model=model,
         system_prompt=f"{system_prompt.strip()}\n\n{DATA_RULE}",
         tools=[*tools, submit.tool],
         callback_handler=None,  # no printing
@@ -109,13 +112,27 @@ def run_agent(
     )
     run = AgentRun(settings.agent, settings.model_id, settings.effort)
     start = time.monotonic()
-    try:
-        result = agent(prompt, invocation_state={RUN_STATE: state})
-        run.stop_reason = str(result.stop_reason)
-        if state.submitted is None and run.stop_reason == "end_turn" and not state.limit_reached:
-            run.reminded = True
-            result = agent(REMINDER.format(name=submit.name), invocation_state={RUN_STATE: state})
+
+    async def converse() -> None:
+        # One event loop for the whole run, and the client is closed in it: an HTTP client
+        # closed after its loop has ended prints "Event loop is closed" tracebacks.
+        try:
+            result = await agent.invoke_async(prompt, invocation_state={RUN_STATE: state})
             run.stop_reason = str(result.stop_reason)
+            if (state.submitted is None and run.stop_reason == "end_turn"
+                    and not state.limit_reached):  # fmt: skip
+                run.reminded = True
+                result = await agent.invoke_async(
+                    REMINDER.format(name=submit.name), invocation_state={RUN_STATE: state}
+                )
+                run.stop_reason = str(result.stop_reason)
+        finally:
+            client = getattr(model, "client", None)
+            if owned and client is not None:
+                await client.close()
+
+    try:
+        asyncio.run(converse())
     except MaxTokensReachedException:
         run.error = f"the answer was longer than max_tokens ({settings.max_tokens})"
     except ContextWindowOverflowException:

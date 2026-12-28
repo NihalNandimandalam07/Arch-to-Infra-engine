@@ -113,7 +113,11 @@ Then call submit_generation once:
   cause) and say who must fix it: "requirements" when the enriched IR lacks a supporting
   resource the agents add (a key, role, security group, subnet, log group), "engineer" when the
   design itself must change (what was drawn), "engine" when it looks like a defect in the tools
-  or modules. Don't guess beyond what the problems say."""
+  or modules. Don't guess beyond what the problems say.
+
+The summary is read by the engineer who approves the Terraform, so state only facts from the IR
+and the tools: never say a reviewer agreed to, answered or accepted something unless a question
+in the IR has that answer. A question without an answer is undecided: say it is open."""
 
 
 @dataclass

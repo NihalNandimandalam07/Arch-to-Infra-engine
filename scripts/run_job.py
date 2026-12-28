@@ -97,18 +97,24 @@ def _kb(kb_id: str | None, region: str):
     return kb_id, boto3.client("bedrock-agent-runtime", region_name=region)
 
 
+def _tokens_in(usage: dict) -> int:
+    """Every input token: uncached, read from the prompt cache, and written to it."""
+    return int(sum(usage.get(k, 0) for k in ("input_tokens", "cache_read_tokens",
+                                              "cache_write_tokens")))  # fmt: skip
+
+
 def _print_report(report: dict, store: LocalArtifactStore) -> None:
     print("\nagents")
     for r in report["agent_runs"]:
         u = r["usage"]
         state = "ok" if r["ok"] else "FAILED"
+        out = u.get("output_tokens", 0)
         print(f"  {r['agent']:<13} {state:<7} {r['seconds']:>6.1f} s  {r['model_calls']:>2} "
-              f"model call(s)  {u.get('input_tokens', 0) + u.get('cache_read_tokens', 0):>8,} "
-              f"in  {u.get('output_tokens', 0):>6,} out")  # fmt: skip
+              f"model call(s)  {_tokens_in(u):>8,} in  {out:>6,} out")  # fmt: skip
     t = report["totals"]
+    out = int(t.get("output_tokens", 0))
     print(f"  {'total':<13} {'':<7} {t['seconds']:>6.1f} s  {int(t['model_calls']):>2} "
-          f"model call(s)  {int(t.get('input_tokens', 0) + t.get('cache_read_tokens', 0)):>8,} in"
-          f"  {int(t.get('output_tokens', 0)):>6,} out")  # fmt: skip
+          f"model call(s)  {_tokens_in(t):>8,} in  {out:>6,} out")  # fmt: skip
     print("\nattempts")
     for a in report["attempts"]:
         verdict = "passed" if a["passed"] else (
