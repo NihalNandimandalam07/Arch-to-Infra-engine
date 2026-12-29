@@ -460,6 +460,7 @@ def _short(e: dict[str, Any]) -> str:
 def _run_summary(r: AgentRun) -> dict[str, Any]:
     return {"agent": r.agent, "ok": r.ok, "seconds": r.seconds, "model_calls": r.model_calls,
             "usage": r.usage, "rejected_submissions": len(r.rejected_submissions),
+            "repaired_parameters": len(r.repaired_parameters),
             "error": r.error}  # fmt: skip
 
 

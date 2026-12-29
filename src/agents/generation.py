@@ -68,7 +68,7 @@ _text = {"type": "string", "minLength": 1, "maxLength": 1500}
 SCHEMA: dict[str, Any] = {
     "type": "object",
     "additionalProperties": False,
-    "required": ["outcome", "summary", "blocking"],
+    "required": ["outcome", "summary"],
     "properties": {
         "outcome": {"enum": ["generated", "blocked"]},
         "summary": {**_text, "description": "For the approver: what was generated, the notable "
@@ -214,11 +214,11 @@ def _check(session: _Session):
         if answer["outcome"] == "blocked" and generated:
             problems.append("outcome: assemble_terraform wrote the folder, so it is 'generated'")
         if generated:
-            if answer["blocking"]:
+            if answer.get("blocking"):
                 problems.append("blocking: must be empty when the Terraform was generated")
             return problems
         seen: dict[str, int] = {}
-        for n, item in enumerate(answer["blocking"]):
+        for n, item in enumerate(answer.get("blocking", [])):
             for pid in item["problem_ids"]:
                 if pid not in session.blocking:
                     problems.append(f"blocking/{n}: {pid!r} is not a blocking problem id")
@@ -285,6 +285,7 @@ def run_generation(
     except AgentError as e:
         record_run(store, e.run)
         raise
+    run.output.setdefault("blocking", [])  # optional in the answer; always in the record
     store.write_json(report_key(attempt), {
         "attempt": attempt,
         **run.output,

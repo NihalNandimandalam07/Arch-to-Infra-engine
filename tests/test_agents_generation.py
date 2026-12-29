@@ -106,6 +106,33 @@ def test_generated_attempt_is_written_with_its_report(tmp_path, registry):
     assert store.exists("runs/generation-1.json")
 
 
+def test_the_live_slip_is_recovered_and_blocking_may_be_left_out(tmp_path, registry):
+    """As seen live: the summary swallowed the blocking parameter. Recovered, not rejected."""
+    store = make_store(tmp_path, enriched_ir())
+    summary = (
+        'Generated 11 modules.\n\nNo blocking problems.</parameter>\n<parameter name="blocking">[]'
+    )
+    model = ScriptedModel([
+        ALL_TOOLS,
+        [use("assemble_terraform", {})],
+        [use("submit_generation", {"outcome": "generated", "summary": summary})],
+    ])  # fmt: skip
+    run = run_generation(store, registry=registry, context=CONTEXT, attempt=1, model=model)
+    assert run.ok and run.rejected_submissions == []
+    assert run.repaired_parameters == ["summary -> blocking"]
+    assert run.output["summary"] == "Generated 11 modules.\n\nNo blocking problems."
+    assert store.read_json(report_key(1))["blocking"] == []
+
+    store2 = make_store(tmp_path / "plain", enriched_ir())
+    model2 = ScriptedModel([
+        ALL_TOOLS,
+        [use("assemble_terraform", {})],
+        [use("submit_generation", {"outcome": "generated", "summary": "11 modules."})],
+    ])  # fmt: skip
+    run2 = run_generation(store2, registry=registry, context=CONTEXT, attempt=1, model=model2)
+    assert run2.ok and run2.output["blocking"] == []
+
+
 def test_tools_read_the_stored_ir_and_number_their_problems(tmp_path, registry):
     store = make_store(tmp_path, enriched_ir(without=("kms_data",)))
     model = ScriptedModel([ALL_TOOLS, [text("stop")], [text("still nothing")]])

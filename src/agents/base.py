@@ -55,6 +55,7 @@ class AgentRun:
     usage: dict[str, int] = field(default_factory=dict)
     tool_calls: list[dict[str, Any]] = field(default_factory=list)
     rejected_submissions: list[list[str]] = field(default_factory=list)
+    repaired_parameters: list[str] = field(default_factory=list)  # see agents.tools
     reminded: bool = False
 
     def to_dict(self) -> dict[str, Any]:
@@ -145,6 +146,7 @@ def run_agent(
         run.model_calls, run.usage = _usage(agent)
         run.tool_calls = [asdict(c) for c in state.calls]
         run.rejected_submissions = state.rejected_submissions
+        run.repaired_parameters = state.repaired_parameters
 
     if state.submitted is not None:
         run.ok, run.output, run.error, run.stop_reason = True, state.submitted, "", "submitted"

@@ -12,6 +12,13 @@ contract. An answer that fails the schema, or the agent's own checks, goes back 
 with every problem listed; an accepted answer ends the run. This is the same "validate, then
 send the errors back" approach extraction uses.
 
+recover_leaked_parameters() repairs one known model slip before the answer is checked: in a long
+answer the model sometimes writes the next parameter inside the previous string, so a summary
+ends in '...</parameter>\n<parameter name="blocking">[]' and "blocking" is missing. The leaked
+parameters are moved back where they belong, only when every one is a declared, missing
+property and its value parses; anything else is left for the checks to reject. Each repair is
+recorded on the run (repaired_parameters).
+
 data_block() puts diagram-derived data in the prompt as clearly delimited data (DESIGN.md §12).
 """
 
@@ -19,6 +26,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -52,6 +60,7 @@ class RunState:
     calls: list[ToolCall] = field(default_factory=list)
     submitted: Any = None
     rejected_submissions: list[list[str]] = field(default_factory=list)
+    repaired_parameters: list[str] = field(default_factory=list)  # "<field> -> <leaked>"
 
     @property
     def limit_reached(self) -> bool:
@@ -111,6 +120,46 @@ def make_tool(
     return PythonAgentTool(name, spec, run)
 
 
+_LEAK = re.compile(r'</parameter>\s*(<parameter name="[A-Za-z_]\w*">.*)\Z', re.S)
+_LEAKED_PARAM = re.compile(
+    r'<parameter name="([A-Za-z_]\w*)">(.*?)(?=</parameter>|<parameter name="|\Z)', re.S
+)
+_TRAILING_TAGS = re.compile(r"(\s*</[A-Za-z_:]+>)+\s*\Z")
+
+
+def recover_leaked_parameters(answer: Any, schema: dict[str, Any]) -> tuple[Any, list[str]]:
+    """Move parameters the model wrote inside a top-level string back to the top level.
+    Returns the (possibly) repaired answer and what was moved, e.g. ["summary -> blocking"]."""
+    if not isinstance(answer, dict):
+        return answer, []
+    props = schema.get("properties", {})
+    fixed, moved = dict(answer), []
+    for key, value in answer.items():
+        if not isinstance(value, str) or "</parameter>" not in value:
+            continue
+        m = _LEAK.search(value)
+        if not m:
+            continue
+        leaked: dict[str, Any] = {}
+        for name, raw in _LEAKED_PARAM.findall(m.group(1)):
+            if name not in props or name in fixed or name in leaked:
+                return answer, []  # not the known slip: leave it for the checks
+            raw = _TRAILING_TAGS.sub("", raw).strip()
+            if props[name].get("type") == "string":
+                leaked[name] = raw
+                continue
+            try:
+                leaked[name] = json.loads(raw)
+            except ValueError:
+                return answer, []
+        if not leaked:
+            continue
+        fixed[key] = value[: m.start()].rstrip()
+        fixed.update(leaked)
+        moved += [f"{key} -> {name}" for name in leaked]
+    return (fixed, moved) if moved else (answer, [])
+
+
 class SubmitTool:
     """The tool an agent calls once with its final answer.
 
@@ -148,6 +197,10 @@ class SubmitTool:
         if state.submitted is not None:
             record(False, "already_submitted")
             return _result(tool_use["toolUseId"], False, "Already accepted. Stop now.")
+        answer, moved = recover_leaked_parameters(answer, self.schema)
+        if moved:
+            log.warning("%s: recovered leaked parameters %s", self.name, moved)
+            state.repaired_parameters += moved
         problems = _problems(self._validator, answer)
         if not problems and self.check is not None:
             try:

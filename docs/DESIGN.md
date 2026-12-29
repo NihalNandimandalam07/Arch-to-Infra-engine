@@ -251,7 +251,7 @@ Security-policy concerns, such as `0.0.0.0/0` ingress or unencrypted storage, ar
 
 **How the agents are built (`src/agents/`):**
 - **Model:** Strands' `AnthropicModel` is given an `AsyncAnthropicBedrockMantle` client, so agents call Claude the same way extraction does. Each request uses adaptive thinking, the agent's effort level and prompt caching (system prompt and tools).
-- **Output contract:** a **submit tool** whose input schema is the contract. An answer that fails the schema or the agent's own checks goes back to the model with every problem listed, up to 3 times. An accepted answer ends the run at once.
+- **Output contract:** a **submit tool** whose input schema is the contract. An answer that fails the schema or the agent's own checks goes back to the model with every problem listed, up to 3 times. An accepted answer ends the run at once. One known model slip is repaired before the checks: in a long answer the model sometimes writes the next parameter inside the previous string (`…</parameter><parameter name="blocking">[]`). The leaked parameters are moved back only when each is a declared, missing property whose value parses; the repair is recorded on the run (`repaired_parameters`).
 - **Tools:** model input is checked against each tool's schema, and every tool call is counted against a per-run limit.
 - **Data and context:** diagram-derived data goes into the prompt as delimited, escaped data blocks. Context management is off, so the IR never drops out of the conversation.
 - **Run records:** every run's tokens, tool calls and rejected answers are saved as `runs/<agent>-<n>.json`.

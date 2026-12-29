@@ -16,7 +16,14 @@ from agents.base import AgentError, record_run, run_agent
 from agents.model import build_model
 from agents.settings import DEFAULT_MODEL_ID, AgentSettings, SettingsError
 from agents.testing import ScriptedModel, text, use
-from agents.tools import DATA_RULE, SubmitTool, ToolFailure, data_block, make_tool
+from agents.tools import (
+    DATA_RULE,
+    SubmitTool,
+    ToolFailure,
+    data_block,
+    make_tool,
+    recover_leaked_parameters,
+)
 
 ANSWER_SCHEMA = {
     "type": "object",
@@ -413,3 +420,63 @@ def test_reads_are_size_limited(store):
     status, out = call_tool(tools["read_artifact"], key="analysis/big.json")
     assert status == "error"
     assert "larger than" in out["message"]
+
+
+# ---- the leaked-parameter slip ------------------------------------------------------------------
+# Seen live (6c, agent 4): the model wrote the next parameter inside the summary string.
+
+LEAK_SCHEMA = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": ["outcome", "summary", "blocking"],
+    "properties": {
+        "outcome": {"enum": ["generated", "blocked"]},
+        "summary": {"type": "string", "maxLength": 200},
+        "blocking": {"type": "array"},
+        "note": {"type": "string"},
+    },
+}
+LEAKED = {
+    "outcome": "generated",
+    "summary": 'Generated 10 module calls.\n\nNo blocking problems.</parameter>\n'
+               '<parameter name="blocking">[]',
+}  # fmt: skip
+
+
+def test_a_parameter_leaked_into_a_string_is_moved_back():
+    fixed, moved = recover_leaked_parameters(LEAKED, LEAK_SCHEMA)
+    assert fixed == {"outcome": "generated", "summary": "Generated 10 module calls.\n\n"
+                     "No blocking problems.", "blocking": []}  # fmt: skip
+    assert moved == ["summary -> blocking"]
+    assert LEAKED["summary"].endswith("[]"), "the model's answer itself is not changed"
+
+
+def test_several_leaked_parameters_and_closing_tags_are_recovered():
+    answer = {
+        "outcome": "blocked",
+        "summary": 'Blocked.</parameter>\n<parameter name="blocking">'
+        '[{"id": 1}]</parameter>\n<parameter name="note">see the IR</parameter>\n</invoke>',
+    }
+    fixed, moved = recover_leaked_parameters(answer, LEAK_SCHEMA)
+    assert fixed == {"outcome": "blocked", "summary": "Blocked.", "blocking": [{"id": 1}],
+                     "note": "see the IR"}  # fmt: skip
+    assert moved == ["summary -> blocking", "summary -> note"]
+
+
+@pytest.mark.parametrize("summary", [
+    'Done.</parameter>\n<parameter name="unknown">[]',  # not a declared property
+    'Done.</parameter>\n<parameter name="outcome">"blocked"',  # already given
+    'Done.</parameter>\n<parameter name="blocking">[not json',  # value doesn't parse
+    "The text mentions </parameter> but nothing follows it.",
+])  # fmt: skip
+def test_anything_but_the_known_slip_is_left_for_the_checks(summary):
+    answer = {"outcome": "generated", "summary": summary}
+    assert recover_leaked_parameters(answer, LEAK_SCHEMA) == (answer, [])
+
+
+def test_the_submit_tool_accepts_a_recovered_answer_and_records_the_repair():
+    submit = SubmitTool("submit_generation", "Submit.", LEAK_SCHEMA)
+    result, model = run([[use("submit_generation", LEAKED)]], submit=submit)
+    assert result.ok and result.rejected_submissions == []
+    assert result.output["blocking"] == [] and result.output["summary"].endswith("problems.")
+    assert result.repaired_parameters == ["summary -> blocking"]
