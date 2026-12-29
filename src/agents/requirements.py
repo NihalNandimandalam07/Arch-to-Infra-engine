@@ -101,6 +101,10 @@ class Assessment:
 
     problems: list[str] = field(default_factory=list)  # any problem rejects the proposal
     warnings: list[str] = field(default_factory=list)  # shown, not blocking
+    # Facts missing from the reviewed IR that only an engineer can supply (a CIDR, a zone, the
+    # database engine...). They don't reject the proposal: no addition can fix them, so the job
+    # stops for the engineer instead of retrying.
+    blocked_by_engineer: list[str] = field(default_factory=list)
     enriched: dict[str, Any] | None = None
     dependencies: dict[str, Any] | None = None
 
@@ -110,7 +114,13 @@ class Assessment:
 
     def for_model(self) -> dict[str, Any]:
         out: dict[str, Any] = {"ok": self.ok, "problems": self.problems, "warnings": self.warnings}
-        if self.dependencies:
+        if self.blocked_by_engineer:
+            out["needs_engineer"] = self.blocked_by_engineer
+            out["note"] = (
+                "needs_engineer lists facts missing from the reviewed IR; no addition "
+                "can fix them. Submit these additions; the job stops for the engineer."
+            )
+        elif self.dependencies:
             out["module_calls"] = len(self.dependencies["module_calls"])
         return out
 
@@ -178,11 +188,26 @@ def assess(
     except GenerationError as e:
         result.problems.append(f"generation: {e}")
         return result
+    drawn = {r["id"] for r in reviewed["resources"]} | {lk["id"] for lk in reviewed["links"]}
     for tool, r in results.items():
         for p in r["problems"]:
             line = f"generate_{tool}: {p['resource']}: {p['message']}"
-            (result.problems if p["severity"] == "blocking" else result.warnings).append(line)
+            if p["severity"] != "blocking":
+                result.warnings.append(line)
+            elif p.get("fix_by") == "engineer" and p["resource"] in drawn:
+                result.blocked_by_engineer.append(line)
+            else:
+                result.problems.append(line)
     if result.problems:
+        result.blocked_by_engineer = []  # fix the agent's own problems first
+        return result
+    if result.blocked_by_engineer:  # nothing to assemble: the engineer must complete the IR
+        result.enriched = enriched
+        result.dependencies = {
+            "blocked_by_engineer": result.blocked_by_engineer, "build_order": [],
+            "module_calls": [], "resource_modules": {}, "decisions": [],
+            "warnings": result.warnings, "variables": [],
+        }  # fmt: skip
         return result
 
     try:
@@ -304,6 +329,11 @@ Work in this order:
    again. Warnings don't block, but read them.
 3. When check_enrichment returns ok, call submit_enrichment with exactly the same additions,
    plus notes on the decisions a reviewer should know (e.g. one NAT gateway per zone).
+
+If check_enrichment returns ok with `needs_engineer`, the reviewed IR lacks facts only the
+engineer can supply (a CIDR, a zone, the database engine, path routing, a link's port). Don't
+try to work around them: submit your additions; the job then stops and the engineer completes
+the IR.
 
 `parent` means "contained in": subnets and security groups have the VPC as parent, NAT gateways
 their public subnet. Roles, keys, buckets, log groups and alarms are regional: leave their parent

@@ -116,7 +116,9 @@ def _peer_groups(view, result, sg, source) -> list[dict[str, str]] | None:
     elif kind == "external_actor":
         if view.props(source).get("kind") == "internet_users":
             return [{"from_cidr": INTERNET}]
-        result.problem("blocking", sg, f"{source} is not the internet: give its CIDR range")
+        result.problem(
+            "blocking", sg, f"{source} is not the internet: give its CIDR range", "engineer"
+        )
         return None
     else:
         groups = view.attached("security_group", source)
@@ -139,7 +141,9 @@ def _link_rules(view: IRView, result: GenerationResult, rules: _Rules, link: dic
 
     port = link.get("port") or PROTOCOL_PORTS.get(link.get("protocol", ""))
     if port is None:
-        result.problem("blocking", link["id"], "the link has no port and no known protocol")
+        result.problem(
+            "blocking", link["id"], "the link has no port and no known protocol", "engineer"
+        )
         return
     if "port" not in link:
         result.decide(link["id"], f"no port on the link: {port} ({link.get('protocol')})")

@@ -33,6 +33,7 @@ from tools import naming as naming_mod
 from tools.registry import Registry, RegistryError
 
 Severity = Literal["blocking", "warning"]
+FixBy = Literal["requirements", "engineer"]
 
 
 class GenerationError(ValueError):
@@ -140,8 +141,13 @@ class GenerationResult:
     def decide(self, resource: str, decision: str) -> None:
         self.decisions.append({"resource": resource, "decision": decision})
 
-    def problem(self, severity: Severity, resource: str, message: str) -> None:
-        self.problems.append({"severity": severity, "resource": resource, "message": message})
+    def problem(self, severity: Severity, resource: str, message: str,
+                fix_by: FixBy = "requirements") -> None:  # fmt: skip
+        """fix_by: "requirements" if adding supporting resources can solve it, "engineer" if a
+        fact the engine must not invent is missing from the diagram (a CIDR, a zone, the
+        database engine, path routing, a link's port): only a person can supply it."""
+        self.problems.append({"severity": severity, "resource": resource, "message": message,
+                              "fix_by": fix_by})  # fmt: skip
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -327,11 +333,16 @@ class IRView:
         )
         result.calls.append(call)
         if mv:
+            # An input left empty by a missing fact (no CIDR -> vpc.cidr: None) is that fact's
+            # problem: only an engineer can fix it too.
+            missing_fact = any(p["fix_by"] == "engineer" and p["resource"] in ir_resource_ids
+                               for p in result.problems)  # fmt: skip
             for p in mv.validate_inputs(with_samples(inputs)):
                 result.problem(
                     "blocking",
                     ir_resource_ids[0] if ir_resource_ids else key,
                     f"{module} input {p['path']}: {p['message']}",
+                    "engineer" if missing_fact else "requirements",
                 )
         return call
 

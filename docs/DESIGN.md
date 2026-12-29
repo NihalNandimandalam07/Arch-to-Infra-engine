@@ -282,6 +282,7 @@ The orchestrator is itself a Claude agent (`src/agents/orchestrator.py`) whose t
   - no new attempt from an unchanged enriched IR (compared by SHA-256);
   - each attempt is validated before the next;
   - a per-agent run limit;
+  - **facts only the engineer can supply stop the job at once.** Each generation-tool problem says who can fix it (`fix_by`): `requirements` if supporting resources can solve it, `engineer` if the reviewed IR lacks a fact the engine must not invent (a VPC or subnet CIDR, a zone, the database engine, ALB path routing, a link's port). The Requirements agent's submission is accepted when only `engineer` problems on drawn resources remain; they are saved as `blocked_by_engineer` in `analysis/dependencies.json`. The orchestrator then refuses every further agent run and accepts only `needs_attention`, so the job stops in minutes rather than retrying what no agent can fix;
   - the reported status must match what happened: `succeeded` only if the last attempt passed, and `failed` only if something couldn't run.
 - **Its tools run one at a time** (Strands' sequential executor), so two agents never run together.
 - **Never edits files.** Every artifact is written by an agent or the validation step. Earlier versions of re-run outputs are kept in `ir/history/` and `analysis/history/`, and every attempt has its own folders.

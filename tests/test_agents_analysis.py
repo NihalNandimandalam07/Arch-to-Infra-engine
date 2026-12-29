@@ -391,3 +391,45 @@ def test_a_repair_run_sees_the_errors_and_its_previous_additions(analysed, addit
     previous = {r["id"] for r in repair["previous_additions"]["resources"]}
     assert previous == {r["id"] for r in additions}
     assert analysed.exists("runs/requirements-2.json")
+
+
+# ---- facts only the engineer can supply ---------------------------------------------------------
+
+
+def test_a_drawn_vpc_without_cidr_blocks_for_the_engineer_not_the_agent(
+    reviewed, additions, registry
+):
+    del resource(reviewed["resources"], "vpc_main")["properties"]["cidr"]
+    result = assess(reviewed, answer(additions), registry=registry, context=CONTEXT)
+    # Accepted: no addition can supply the CIDR, so the agent isn't sent round in circles.
+    assert result.ok, result.problems
+    assert any("vpc_main: the VPC has no CIDR range" in p for p in result.blocked_by_engineer)
+    # The empty module input that follows from it is the engineer's problem too.
+    assert any("network-vpc input vpc.cidr" in p for p in result.blocked_by_engineer)
+    assert result.enriched is not None
+    assert result.dependencies["blocked_by_engineer"] == result.blocked_by_engineer
+    assert result.dependencies["module_calls"] == []
+    shown = result.for_model()
+    assert shown["ok"] and shown["needs_engineer"] == result.blocked_by_engineer
+
+
+def test_the_agents_own_problems_still_reject_even_when_the_engineer_is_needed(
+    reviewed, additions, registry
+):
+    del resource(reviewed["resources"], "vpc_main")["properties"]["cidr"]
+    without_db_key = [r for r in additions if r["id"] != "kms_data"]
+    result = assess(reviewed, answer(without_db_key), registry=registry, context=CONTEXT)
+    assert not result.ok
+    assert result.blocked_by_engineer == []  # fix your own problems first
+
+
+def test_an_inferred_subnet_without_cidr_is_the_agents_problem(reviewed, additions, registry):
+    drawn = next(r for r in reviewed["resources"] if r["type"] == "subnet")
+    subnet = {**copy.deepcopy(drawn), "id": "subnet_extra", "origin": "inferred",
+              "confidence": 0.8, "rationale": "an extra subnet (test)"}  # fmt: skip
+    subnet.pop("evidence", None)
+    del subnet["properties"]["cidr"]
+    result = assess(reviewed, answer([*additions, subnet]), registry=registry, context=CONTEXT)
+    assert not result.ok
+    assert any(subnet["id"] in p for p in result.problems)
+    assert result.blocked_by_engineer == []

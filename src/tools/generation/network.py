@@ -41,7 +41,7 @@ def _vpc(view: IRView, result: GenerationResult, vpc: str, several: bool) -> Non
     rt_prefix = f"{vpc_comp}-" if several and vpc_comp else ""
 
     if "cidr" not in props:
-        result.problem("blocking", vpc, "the VPC has no CIDR range")
+        result.problem("blocking", vpc, "the VPC has no CIDR range", "engineer")
 
     subnets: dict[str, Any] = {}
     route_tables: dict[str, Any] = {}
@@ -55,7 +55,7 @@ def _vpc(view: IRView, result: GenerationResult, vpc: str, several: bool) -> Non
         sp = view.props(sid)
         missing = [k for k in ("cidr", "availability_zone", "tier") if k not in sp]
         if missing:
-            result.problem("blocking", sid, f"the subnet has no {', '.join(missing)}")
+            result.problem("blocking", sid, f"the subnet has no {', '.join(missing)}", "engineer")
             continue
         rt = _route_table_for(view, result, sid, sp, nat_by_az, nats, route_tables, rt_prefix)
         subnets[sid] = {
@@ -71,7 +71,9 @@ def _vpc(view: IRView, result: GenerationResult, vpc: str, several: bool) -> Non
 
     igws = [g["id"] for g in view.of_type("internet_gateway") if g.get("parent") == vpc]
     if len(igws) > 1:
-        result.problem("blocking", vpc, f"a VPC has one internet gateway, the IR has {igws}")
+        result.problem(
+            "blocking", vpc, f"a VPC has one internet gateway, the IR has {igws}", "engineer"
+        )
     if not igws and view.subnets(vpc, "public"):
         result.problem("blocking", vpc, "public subnets need an internet gateway in the VPC")
 
@@ -155,7 +157,7 @@ def _alb(view: IRView, result: GenerationResult, alb: str) -> None:
     props = view.props(alb)
     vpc = view.vpc_of(alb)
     if vpc is None:
-        result.problem("blocking", alb, "the load balancer is not placed in a VPC")
+        result.problem("blocking", alb, "the load balancer is not placed in a VPC", "engineer")
         return
 
     scheme = props.get("scheme")
@@ -173,6 +175,7 @@ def _alb(view: IRView, result: GenerationResult, alb: str) -> None:
             "blocking",
             alb,
             f"a load balancer needs {tier} subnets in at least 2 zones; the VPC has {len(subnets)}",
+            "engineer",
         )
 
     sgs = view.attached("security_group", alb)
@@ -216,6 +219,7 @@ def _alb(view: IRView, result: GenerationResult, alb: str) -> None:
             alb,
             f"the load balancer sends traffic to {sorted(target_groups)}: say which paths go "
             "to which (path routing is not inferred)",
+            "engineer",
         )
 
     bucket = view.logs_bucket()

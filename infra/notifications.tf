@@ -49,7 +49,7 @@ data "aws_iam_policy_document" "notifications_topic" {
     condition {
       test     = "StringNotEquals"
       variable = "aws:PrincipalArn"
-      values   = [aws_iam_role.review_fn.arn]
+      values   = [aws_iam_role.review_fn.arn, aws_iam_role.generation_fn.arn]
     }
   }
 

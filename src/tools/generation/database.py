@@ -26,7 +26,10 @@ def _rds(view: IRView, result: GenerationResult, rid: str) -> None:
     engine = props.get("engine", "unknown")
     if engine == "unknown":
         result.problem(
-            "blocking", rid, "the database engine is not known (postgres, mysql, mariadb)"
+            "blocking",
+            rid,
+            "the database engine is not known (postgres, mysql, mariadb)",
+            "engineer",
         )
 
     database: dict[str, Any] = {
@@ -77,6 +80,7 @@ def _rds(view: IRView, result: GenerationResult, rid: str) -> None:
             "blocking",
             rid,
             f"a database needs private_data subnets in at least 2 zones; found {len(subnets)}",
+            "engineer",
         )
 
     sgs = view.attached("security_group", rid)

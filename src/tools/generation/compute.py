@@ -99,7 +99,7 @@ def _placement(view: IRView, result: GenerationResult, rid: str) -> dict[str, An
     if len(subnets) > 1:
         result.decide(rid, f"spread over every {tier} subnet ({len(subnets)} zones)")
     if not subnets:
-        result.problem("blocking", rid, f"no {tier} subnets to place the servers in")
+        result.problem("blocking", rid, f"no {tier} subnets to place the servers in", "engineer")
     if tier == "public":
         result.problem("warning", rid, "servers in a public subnet (they get no public IP)")
 

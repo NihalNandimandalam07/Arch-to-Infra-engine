@@ -31,7 +31,9 @@ class Fakes:
     """Stand-ins for the four agents and the validation step. They write what the real ones
     would (in miniature) and record how they were called."""
 
-    def __init__(self, outcomes=("generated",), reports=(True,), variables=(), same_ir=False):
+    def __init__(self, outcomes=("generated",), reports=(True,), variables=(), same_ir=False,
+                 blocked_by_engineer=()):  # fmt: skip
+        self.blocked_by_engineer = list(blocked_by_engineer)
         self.outcomes = list(outcomes)
         self.reports = list(reports)
         self.variables = list(variables)
@@ -63,7 +65,10 @@ class Fakes:
         if not self.same_ir:
             ir["resources"][0]["name"] = f"{ir['resources'][0].get('name', 'vpc')} v{n}"
         store.write_json("ir/enriched.json", ir, overwrite=True)
-        store.write_json("analysis/dependencies.json", {"build_order": []}, overwrite=True)
+        dependencies = {"build_order": []}
+        if self.blocked_by_engineer:
+            dependencies["blocked_by_engineer"] = self.blocked_by_engineer
+        store.write_json("analysis/dependencies.json", dependencies, overwrite=True)
         return agent_run("requirements", {"resources": [], "notes": [f"version {n}"]})
 
     def standards(self, store, model=None, overwrite=False, feedback=None):
@@ -513,3 +518,47 @@ def test_the_local_validator_checks_the_attempt_folders_of_the_job(store, monkey
     orchestrator.local_validator(store, 2, plan=False)
     assert seen["tf_dir"] == store.path / "terraform/attempt-2"
     assert seen["out_dir"] == store.path / "validation/attempt-2"
+
+
+# ---- facts only the engineer can supply ---------------------------------------------------------
+
+MISSING = [
+    "generate_network: vpc_main: the VPC has no CIDR range",
+    "generate_database: rds_main: the database engine is not known (postgres, mysql, mariadb)",
+]
+
+
+def test_missing_facts_stop_the_job_for_the_engineer_at_once(store):
+    fakes = Fakes(blocked_by_engineer=MISSING)
+    replies = [
+        PIPELINE[0], PIPELINE[1],
+        [use("run_requirements_agent", why("try again"))],
+        [use("run_standards_agent", why("check anyway"))],
+        [use("run_generation_agent", why("generate anyway"))],
+        report("failed", "Stuck."),
+        [use("submit_job_report", {"status": "needs_attention",
+                                   "summary": "The reviewed IR lacks a CIDR and the engine.",
+                                   "next_steps": ["Add the VPC CIDR.", "Set the RDS engine."]})],
+    ]  # fmt: skip
+    result, model = run(store, fakes, replies)
+
+    seen = results(model)
+    assert seen[1]["content"]["blocked_by_engineer"] == MISSING
+    assert "needs_attention" in seen[1]["content"]["next"]
+    for refused in seen[2:5]:  # another Requirements run, Standards and Generation
+        assert refused["status"] == "error"
+        assert "only the engineer can supply" in refused["content"]["message"]
+    assert "must be needs_attention" in result.orchestrator.rejected_submissions[0][0]
+    assert [c[0] for c in fakes.calls] == ["architecture", "requirements"]
+    assert result.status == "needs_attention"
+    assert result.report["blocked_by_engineer"] == MISSING
+    assert result.report["next_steps"] == ["Add the VPC CIDR.", "Set the RDS engine."]
+
+
+def test_next_steps_may_be_left_out_of_the_report(store):
+    fakes = Fakes()
+    replies = [*PIPELINE, [use("submit_job_report", {"status": "succeeded", "summary": "Built."})]]
+    result, _ = run(store, fakes, replies)
+    assert result.status == "succeeded"
+    assert result.orchestrator.rejected_submissions == []
+    assert result.report["next_steps"] == []

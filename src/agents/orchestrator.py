@@ -130,6 +130,9 @@ class Job:
         self.requirements_seq = 0  # successful Requirements runs (each is a new enriched IR)
         self.requirements_after_attempt = 0  # attempts that existed at the last Requirements run
         self.standards_for = 0  # the requirements_seq Standards last checked
+        # Facts missing from the reviewed IR that only the engineer can supply (from the
+        # Requirements agent's dry run). While any remain, nothing more can be built.
+        self.blocked_by_engineer: list[str] = []
 
     # ---- running the agents ------------------------------------------------------------------
 
@@ -208,9 +211,17 @@ class Job:
         return {"ok": True, "pattern": a["pattern"], "summary": a["summary"],
                 "tiers": [t["name"] for t in a["tiers"]], "concerns": a["concerns"]}  # fmt: skip
 
+    def _refuse_if_blocked(self) -> None:
+        if self.blocked_by_engineer:
+            raise ToolFailure(
+                "the reviewed IR lacks facts only the engineer can supply (blocked_by_engineer); "
+                "no agent can fix them. Submit the job report with status needs_attention."
+            )
+
     def run_requirements_agent(self, reason: str, guidance: str = "") -> dict[str, Any]:
         if not self.architecture_ok:
             raise ToolFailure("run the architecture agent first")
+        self._refuse_if_blocked()
         feedback = []
         if self.requirements_seq:
             last = self.last
@@ -229,6 +240,8 @@ class Job:
         self._keep(ENRICHED_KEY, "ir/history", self.requirements_seq)
         self._keep(DEPENDENCIES_KEY, "analysis/history", self.requirements_seq)
         enriched = self.store.read_json(ENRICHED_KEY)
+        dependencies = self.store.read_json(DEPENDENCIES_KEY)
+        self.blocked_by_engineer = list(dependencies.get("blocked_by_engineer", []))
         inferred = [r for r in enriched["resources"] if r.get("origin") == "inferred"]
         return {
             "ok": True,
@@ -243,11 +256,15 @@ class Job:
                                    if q.get("answer") is not None],
             "notes": run.output.get("notes", []),
             "repair_feedback_given": len(feedback),
+            **({"blocked_by_engineer": self.blocked_by_engineer,
+                "next": "submit_job_report with status needs_attention: list these for the "
+                        "engineer"} if self.blocked_by_engineer else {}),
         }  # fmt: skip
 
     def run_standards_agent(self, reason: str) -> dict[str, Any]:
         if not self.requirements_seq:
             raise ToolFailure("run the requirements agent first")
+        self._refuse_if_blocked()
         if self.standards_for == self.requirements_seq:
             raise ToolFailure("the standards report already matches the current enriched IR")
         feedback = self._repair_feedback(policy_only=True)
@@ -263,6 +280,7 @@ class Job:
                                              "description")} for r in s["risks"]]}  # fmt: skip
 
     def run_generation_agent(self, reason: str) -> dict[str, Any]:
+        self._refuse_if_blocked()
         if not self.requirements_seq or self.standards_for != self.requirements_seq:
             raise ToolFailure("run the standards agent on the current enriched IR first")
         last = self.last
@@ -353,6 +371,8 @@ class Job:
         last = self.last
         if last is not None and last.passed:
             return ["succeeded"], f"attempt {last.n} passed every check"
+        if self.blocked_by_engineer:
+            return ["needs_attention"], "the reviewed IR lacks facts only the engineer can supply"
         stuck = bool(self.errors) or (last is not None and last.failed)
         if not stuck:
             return [], "the job hasn't finished and nothing has failed: continue"
@@ -394,6 +414,7 @@ class Job:
             } for a in self.attempts],
             "agent_runs": [_run_summary(r) for r in runs],
             "totals": totals,
+            "blocked_by_engineer": self.blocked_by_engineer,
             "errors": self.errors,
             "events": self.events,
         }  # fmt: skip
@@ -447,13 +468,13 @@ def _run_summary(r: AgentRun) -> dict[str, Any]:
 REPORT_SCHEMA: dict[str, Any] = {
     "type": "object",
     "additionalProperties": False,
-    "required": ["status", "summary", "next_steps"],
+    "required": ["status", "summary"],
     "properties": {
         "status": {"enum": STATUSES},
         "summary": {"type": "string", "minLength": 1, "maxLength": 3000,
                     "description": "For the engineer: what was built, the attempts and why they "
                     "failed, the risks to approve."},
-        "next_steps": {"type": "array", "maxItems": 10,
+        "next_steps": {"type": "array", "maxItems": 10, "default": [],
                        "items": {"type": "string", "minLength": 1, "maxLength": 500}},
     },
 }  # fmt: skip
@@ -483,6 +504,9 @@ When an attempt fails (blocked, or validation errors), decide whether a repair c
   "engine" must fix, a violation caused by the drawn design, or errors that point to a defect in
   the tools (invalid HCL from them, an unknown module output): stop with "needs_attention".
 - If an agent gives no answer, you may run it once more; if it fails again, stop.
+- If run_requirements_agent returns blocked_by_engineer, the reviewed IR lacks facts only the
+  engineer can supply (a CIDR, a zone, the database engine...). Stop at once with
+  "needs_attention" and list each one, with what the engineer must add, in the next steps.
 
 The tools enforce the order and the limits; if one refuses, read why and adapt. Use
 read_artifact or list_artifacts when you need detail beyond what a tool returned.
@@ -490,7 +514,8 @@ read_artifact or list_artifacts when you need detail beyond what a tool returned
 Finish by calling submit_job_report once: status "succeeded" (the last attempt passed every
 check), "needs_attention" (a person must act) or "failed" (something couldn't run); a summary
 for the engineer who will approve the Terraform (what was built, every attempt and why it
-failed, the risks from the standards report, any placeholder values); and the next steps.
+failed, the risks from the standards report, any placeholder values); and next_steps, the
+actions for the engineer (a list, separate from the summary).
 
 The summary is read by the engineer who approves the Terraform, so state only facts you were
 given by the tools or the job data:
@@ -564,7 +589,8 @@ def run_job(
             sequential=True,
         )
         answer = orchestrator.output
-        status, summary, steps = answer["status"], answer["summary"], answer["next_steps"]
+        status, summary = answer["status"], answer["summary"]
+        steps = answer.get("next_steps") or []
     except AgentError as e:
         orchestrator = e.run
         status, summary = "failed", f"The orchestrator gave no report: {e.run.error}"
