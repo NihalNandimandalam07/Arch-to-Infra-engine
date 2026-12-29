@@ -41,7 +41,9 @@ resource "aws_s3_object" "agents_code" {
   bucket = module.registry_bucket.id
   key    = "code/agents-${substr(data.archive_file.agents.output_sha256, 0, 16)}.zip"
   source = data.archive_file.agents.output_path
-  etag   = data.archive_file.agents.output_md5
+  # Not etag: S3 uploads a file this size in parts, and with KMS the ETag is never the file's MD5,
+  # so an etag comparison always shows a change. source_hash is compared in state only.
+  source_hash = data.archive_file.agents.output_base64sha256
 
   # A new key per build; the previous zip stays until the bucket's noncurrent rules or a cleanup.
   lifecycle {
