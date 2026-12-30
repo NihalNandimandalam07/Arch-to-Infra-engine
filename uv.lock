@@ -53,7 +53,7 @@ wheels = [
 name = "arch-to-infra-engine"
 version = "0.1.0"
 source = { virtual = "." }
-default-groups = ["agents", "dev", "evidence", "extraction", "generation", "ingest", "tools"]
+default-groups = ["agents", "dev", "evidence", "extraction", "generation", "ingest", "registry-gate", "tools"]
 dependencies = [
     { name = "jsonschema" },
     { name = "rfc3339-validator" },
@@ -85,6 +85,9 @@ generation = [
 ingest = [
     { name = "pillow" },
     { name = "pypdfium2" },
+]
+registry-gate = [
+    { name = "python-hcl2" },
 ]
 tools = [
     { name = "jinja2" },
@@ -120,6 +123,7 @@ ingest = [
     { name = "pillow", specifier = ">=13.0.0" },
     { name = "pypdfium2", specifier = ">=5.15.2" },
 ]
+registry-gate = [{ name = "python-hcl2", specifier = ">=8.4.0" }]
 tools = [
     { name = "jinja2", specifier = ">=3.1" },
     { name = "pyyaml", specifier = ">=6.0" },
@@ -514,6 +518,15 @@ wheels = [
 ]
 
 [[package]]
+name = "lark"
+version = "1.3.1"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/da/34/28fff3ab31ccff1fd4f6c7c7b0ceb2b6968d8ea4950663eadcb5720591a0/lark-1.3.1.tar.gz", hash = "sha256:b426a7a6d6d53189d318f2b6236ab5d6429eaf09259f1ca33eb716eed10d2905", size = 382732, upload-time = "2025-10-27T18:25:56.653Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/82/3d/14ce75ef66813643812f3093ab17e46d3a206942ce7376d31ec2d36229e7/lark-1.3.1-py3-none-any.whl", hash = "sha256:c629b661023a014c37da873b4ff58a817398d12635d3bbb2c5a03be7fe5d1e12", size = 113151, upload-time = "2025-10-27T18:25:54.882Z" },
+]
+
+[[package]]
 name = "markupsafe"
 version = "3.0.4"
 source = { registry = "https://pypi.org/simple" }
@@ -852,6 +865,18 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/66/c0/0c8b6ad9f17a802ee498c46e004a0eb49bc148f2fd230864601a86dcf6db/python-dateutil-2.9.0.post0.tar.gz", hash = "sha256:37dd54208da7e1cd875388217d5e00ebd4179249f90fb72437e91a35459a0ad3", size = 342432, upload-time = "2024-03-01T18:36:20.211Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/ec/57/56b9bcc3c9c6a792fcbaf139543cee77261f3651ca9da0c93f5c1221264b/python_dateutil-2.9.0.post0-py2.py3-none-any.whl", hash = "sha256:a8b2bc7bffae282281c8140a97d3aa9c14da0b136dfe83f850eea9a5f7470427", size = 229892, upload-time = "2024-03-01T18:36:18.57Z" },
+]
+
+[[package]]
+name = "python-hcl2"
+version = "8.4.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "lark" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/a8/5a/a8ab8d3904d09dd425634b7897e20046e92ce92322fe8c29803e73aa2849/python_hcl2-8.4.0.tar.gz", hash = "sha256:66422774cdc8c2a4e1b20c7a9a2ee9502114d5018df4c8f9ac18c978fbc3f17e", size = 141663, upload-time = "2026-12-30T15:22:34.994Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/e4/3f/c0e69b27aec6442ec7118720f34c96d3a9da6ab39004cb5dba24c2192c23/python_hcl2-8.4.0-py3-none-any.whl", hash = "sha256:3d1f65f95ac21e6d4095ad6bc505f662e961bf7327d5f208af51a742b8dc48ac", size = 117288, upload-time = "2026-12-30T15:22:34.004Z" },
 ]
 
 [[package]]

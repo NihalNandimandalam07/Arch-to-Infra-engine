@@ -36,6 +36,9 @@ ingest = [
     "pillow>=13.0.0",
     "pypdfium2>=5.15.2",
 ]
+registry-gate = [
+    "python-hcl2>=8.4.0",
+]
 tools = [
     "jinja2>=3.1",
     "pyyaml>=6.0",
@@ -50,7 +53,9 @@ package = false
 # `extraction` uses the Anthropic SDK's Bedrock client (Messages API on bedrock-mantle).
 # `agents` is Strands (pinned: a fast-moving SDK) on the same client (src/agents/), packaged for
 # AgentCore by scripts/build_agents.sh. `generation` pins boto3 for invoke_agent_runtime.
-default-groups = ["dev", "ingest", "evidence", "extraction", "generation", "tools", "agents"]
+# `registry-gate` is the HCL parser the gate reads the generated Terraform with (src/registry_gate/).
+default-groups = ["dev", "ingest", "evidence", "extraction", "generation", "tools", "agents",
+                  "registry-gate"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]

@@ -161,6 +161,45 @@ def test_the_email_points_at_the_terraform_when_it_passed(aws):
     assert "1. passed every check" in message
 
 
+def test_the_email_reports_a_passed_registry_gate_and_the_package(aws):
+    table, _, sns = aws
+    generating(table)
+    zip_key = f"jobs/{JOB}/package/attempt-1/terraform.zip"
+    table.update_item(Key={"job_id": JOB}, UpdateExpression="SET package = :p",
+                      ExpressionAttributeValues={":p": {
+                          "attempt": 1, "passed": True, "modules": 10, "problem_count": 0,
+                          "problems": [], "zip_key": zip_key,
+                          "zip_sha256": "ab" * 32}})  # fmt: skip
+    call("complete")
+    message = sns.published[0]["Message"]
+    assert "Registry gate: passed (10 module calls" in message
+    assert f"Package: s3://a2i-artifacts/{zip_key}" in message
+    assert f"Package SHA-256: {'ab' * 32}" in message
+
+
+def test_the_email_lists_what_the_registry_gate_stopped(aws):
+    table, _, sns = aws
+    generating(table, "needs_attention", reason="registry_gate")
+    gate_key = f"jobs/{JOB}/package/attempt-1/gate.json"
+    problem = {
+        "check": "blocks",
+        "file": "main.tf",
+        "block": "resource.aws_s3_bucket.x",
+        "message": "`resource` blocks aren't allowed",
+    }
+    table.update_item(Key={"job_id": JOB}, UpdateExpression="SET package = :p",
+                      ExpressionAttributeValues={":p": {
+                          "attempt": 1, "passed": False, "problem_count": 3,
+                          "problems": [problem], "gate_key": gate_key}})  # fmt: skip
+    assert call("complete")["status"] == "NEEDS_ATTENTION"
+    message = sns.published[0]["Message"]
+    assert "The registry gate stopped this Terraform (3 problem(s)):" in message
+    assert ("  - [blocks] main.tf resource.aws_s3_bucket.x: `resource` blocks aren't allowed"
+            in message)  # fmt: skip
+    assert f"(all of them: s3://a2i-artifacts/{gate_key})" in message
+    assert "Package:" not in message
+
+
 def test_complete_needs_a_recorded_outcome(aws):
     with pytest.raises(ValueError, match="no recorded generation outcome"):
         call("complete")

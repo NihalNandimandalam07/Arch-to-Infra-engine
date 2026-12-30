@@ -1,7 +1,8 @@
 # Job workflow (DESIGN.md §4): Step Functions, started by an EventBridge rule when a diagram is
 # uploaded. Contains Ingest, the intake evidence checkpoint, Extract, Review IR (email, wait for
 # the engineer, review evidence checkpoint) and Execute Agents (AgentCore + CodeBuild validation,
-# validation or closure evidence checkpoint, outcome email). Packaging and approval come later.
+# registry gate and packaging, validation or closure evidence checkpoint, outcome email).
+# Approval comes later.
 
 locals {
   workflow_name = "${var.name_prefix}-job-workflow"
@@ -215,9 +216,38 @@ locals {
       JobOutcome = {
         Type = "Choice"
         Choices = [
-          { Variable = "$.generation.status", StringEquals = "succeeded", Next = "RecordValidationEvidence" },
+          { Variable = "$.generation.status", StringEquals = "succeeded", Next = "PackageTerraform" },
         ]
         Default = "RecordClosureEvidence" # needs_attention or failed
+      }
+
+      # The registry gate (infra/registry_gate.tf): an independent check that the Terraform uses
+      # only approved modules at pinned versions, then the zip and manifest. A failure turns the
+      # job's outcome into needs_attention; a fault (not the Terraform's) fails the job.
+      PackageTerraform = {
+        Type     = "Task"
+        Resource = "arn:${data.aws_partition.current.partition}:states:::lambda:invoke"
+        Parameters = {
+          FunctionName = aws_lambda_function.registry_gate.arn
+          Payload = {
+            "job_id.$"        = "$.job_id"
+            "execution_arn.$" = "$.execution_arn"
+          }
+        }
+        ResultSelector = { "result.$" = "$.Payload" }
+        ResultPath     = "$.package"
+        TimeoutSeconds = 150
+        Retry          = local.lambda_retry
+        Catch          = [{ ErrorEquals = ["States.ALL"], ResultPath = "$.error", Next = "PackageFailed" }]
+        Next           = "GateOutcome"
+      }
+
+      GateOutcome = {
+        Type = "Choice"
+        Choices = [
+          { Variable = "$.package.result.passed", BooleanEquals = true, Next = "RecordValidationEvidence" },
+        ]
+        Default = "RecordClosureEvidence" # the job now needs attention
       }
 
       # Seal the validated Terraform, its checks and plan, and the analyses behind it.
@@ -289,7 +319,8 @@ locals {
         Default = "GenerationUnsuccessful"
       }
 
-      # End state for now: the Terraform passed every check. Packaging and approval come later.
+      # End state for now: the Terraform passed every check and the registry gate, and is
+      # packaged. Approval comes later.
       Generated = { Type = "Succeed" }
 
       NeedsAttention = {
@@ -391,6 +422,12 @@ locals {
         ResultPath = "$.failed"
         Next       = "MarkFailed"
       }
+      PackageFailed = {
+        Type       = "Pass"
+        Result     = { stage = "registry_gate", code = "internal_error" }
+        ResultPath = "$.failed"
+        Next       = "MarkFailed"
+      }
 
       # Unexpected error: record it on the job, unless another execution owns the job.
       MarkFailed = {
@@ -468,6 +505,8 @@ data "aws_iam_policy_document" "workflow" {
       "${aws_lambda_function.review.arn}:*",
       aws_lambda_function.generation.arn,
       "${aws_lambda_function.generation.arn}:*",
+      aws_lambda_function.registry_gate.arn,
+      "${aws_lambda_function.registry_gate.arn}:*",
     ]
   }
 

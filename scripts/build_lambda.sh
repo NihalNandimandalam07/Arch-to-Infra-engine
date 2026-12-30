@@ -8,7 +8,7 @@
 # (manylinux_2_34), the Amazon Linux 2023 base of Lambda's python3.12 runtime, so the package works
 # on Lambda even when built on a Mac. boto3 is not bundled: the Lambda Python runtime provides it.
 #
-# Usage: scripts/build_lambda.sh api | ingest
+# Usage: scripts/build_lambda.sh api | ingest | registry_gate | ...
 set -euo pipefail
 
 component="${1:?usage: build_lambda.sh <component>}"
@@ -24,8 +24,9 @@ mkdir -p "$out"
 reqs="$(mktemp)"
 trap 'rm -f "$reqs"' EXIT
 groups=(--no-default-groups)
-if grep -Eq "^${component} = \[" "$root/pyproject.toml"; then
-  groups+=(--group "$component")
+group="${component//_/-}"  # uv writes group names with hyphens (registry_gate -> registry-gate)
+if grep -Eq "^${group} = \[" "$root/pyproject.toml"; then
+  groups+=(--group "$group")
 fi
 uv export --project "$root" --frozen "${groups[@]}" --no-hashes --no-emit-project \
   --format requirements-txt --output-file "$reqs" >/dev/null

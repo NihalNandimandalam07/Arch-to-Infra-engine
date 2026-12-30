@@ -129,10 +129,28 @@ def subject(job: dict[str, Any], status: str) -> str:
     return f"[a2i] {what}: {name} ({job['job_id'][:8]})"[:100]
 
 
+def _gate_lines(package: dict[str, Any] | None) -> list[str]:
+    """What the registry gate found (registry_gate.handler), if it ran."""
+    if not package:
+        return []
+    if package.get("passed"):
+        return [f"Registry gate: passed ({package.get('modules', 0)} module calls, all approved "
+                f"registry entries at pinned versions).", ""]  # fmt: skip
+    lines = [f"The registry gate stopped this Terraform ({package.get('problem_count', 0)} "
+             "problem(s)):"]  # fmt: skip
+    for p in package.get("problems", []):
+        where = " ".join(x for x in (p.get("file"), p.get("block")) if x)
+        lines.append(f"  - [{p.get('check')}] {where + ': ' if where else ''}{p.get('message')}")
+    if package.get("problem_count", 0) > len(package.get("problems", [])):
+        lines.append(f"  (all of them: s3://{_env('ARTIFACTS_BUCKET', '')}/{package['gate_key']})")
+    return [*lines, ""]
+
+
 def body(job: dict[str, Any], status: str, generation: dict[str, Any]) -> str:
     lines = [
         f"Job {job['job_id']}: {status}",
         "",
+        *_gate_lines(job.get("package")),
         generation.get("summary", ""),
         "",
     ]
@@ -156,6 +174,10 @@ def body(job: dict[str, Any], status: str, generation: dict[str, Any]) -> str:
         lines.append(f"Terraform: s3://{bucket}/{generation['folder']}/")
     if generation.get("report_key"):
         lines.append(f"Job report: s3://{bucket}/{generation['report_key']}")
+    package = job.get("package") or {}
+    if package.get("zip_key"):
+        lines.append(f"Package: s3://{bucket}/{package['zip_key']}")
+        lines.append(f"Package SHA-256: {package['zip_sha256']}")
     lines.append(f"Status: GET {_env('API_URL', '')}/jobs/{job['job_id']}")
     return "\n".join(lines)
 
